@@ -232,14 +232,41 @@ async function createVitestInstance(vitestNode, request, reporter) {
     return vitestNode.createVitest('test', options, {}, { stdout: process.stderr, stderr: process.stderr });
 }
 
-async function closeVitest(vitest) {
+/**
+ * Closes Vitest (bounded wait), which runs the global teardown. Vitest 4.0 rejects when
+ * the teardown throws (and its CLI fails the run): that error is thrown here, unless
+ * the work already failed. Vitest 4.1 only logs such errors ("error during close") and
+ * its CLI still passes: they become warnings.
+ */
+async function closeVitest(vitest, workFailed) {
     if (!vitest) return;
+    const logged = [];
+    const logger = vitest.logger;
+    const originalError = logger?.error;
+    if (typeof originalError === 'function') {
+        logger.error = function (...args) {
+            if (args[0] === 'error during close') logged.push(args[1]);
+            return originalError.apply(this, args);
+        };
+    }
     let timer;
-    await Promise.race([
-        vitest.close().catch(() => {}),
-        new Promise((resolve) => { timer = setTimeout(resolve, CLOSE_TIMEOUT_MS); }),
-    ]);
-    clearTimeout(timer);
+    let outcome;
+    try {
+        outcome = await Promise.race([
+            vitest.close().then(() => ({}), (error) => ({ error })),
+            new Promise((resolve) => { timer = setTimeout(() => resolve({}), CLOSE_TIMEOUT_MS); }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+        if (typeof originalError === 'function') logger.error = originalError;
+    }
+    for (const error of logged) {
+        send({ type: 'log', level: 'warning', message: `Vitest reported an error while closing (e.g. in a global teardown) and does not fail the run for it: ${error?.stack ?? error?.message ?? error}` });
+    }
+    if (outcome.error) {
+        if (!workFailed) throw outcome.error;
+        send({ type: 'log', level: 'warning', message: `Vitest also failed to close: ${outcome.error?.stack ?? outcome.error?.message ?? outcome.error}` });
+    }
 }
 
 /** A key for comparing file paths: case-insensitive only where the file system is (Windows). */
@@ -258,6 +285,7 @@ function escapeRegExp(text) {
 async function discover(vitestNode, request) {
     const reporter = {};
     const vitest = await createVitestInstance(vitestNode, request, reporter);
+    let failed = true;
     try {
         const filters = request.files ? request.files.map((f) => f.file) : [];
         const result = await vitest.collect(filters);
@@ -273,8 +301,9 @@ async function discover(vitestNode, request) {
             send({ type: 'log', level: 'error', message: `Vitest error during discovery: ${error?.stack ?? error?.message ?? error}` });
         }
         send({ type: 'end', reason: 'passed' });
+        failed = false;
     } finally {
-        await closeVitest(vitest);
+        await closeVitest(vitest, failed);
     }
 }
 
@@ -476,6 +505,7 @@ function namePattern(names) {
 async function run(vitestNode, request, version) {
     const reporter = new AdapterReporter();
     const vitest = await createVitestInstance(vitestNode, request, reporter);
+    let failed = true;
     try {
         if (!request.files) {
             try {
@@ -540,9 +570,10 @@ async function run(vitestNode, request, version) {
             }
         }
         if (!reporter.ended) reporter.end();
+        failed = false;
     } finally {
         clearInterval(reporter.timer);
-        await closeVitest(vitest);
+        await closeVitest(vitest, failed);
     }
 }
 

@@ -15,7 +15,7 @@ public sealed class FixtureTests
 {
     private const string Basic = "test/basic.test.js";
     private const string AfterAllError = "test/hooks.test.js > suite with failing afterAll > (suite error) [2]";
-    private const string EmptySuiteError = "test/hooks.test.js > suite without tests > (suite error)";
+    private const string EmptySuiteError = "test/no-tests.test.js > suite without tests > (suite error)";
     private static List<TestCase> discovered = [];
     private static RecordingHandle runAll = new();
     private static string source = "";
@@ -183,6 +183,30 @@ public sealed class FixtureTests
     }
 
     [TestMethod]
+    public void AThrowingGlobalTeardownIsReportedLikeVitestDoes()
+    {
+        var teardown = Fixture.CreateSource(Fixture.Root, config: "vitest.teardown.config.js");
+        var handle = new RecordingHandle();
+
+        new VitestExecutor().RunTests([discovered.Single(t => t.FullyQualifiedName == Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Relocated(teardown)], null, handle);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Outcome);
+        if (Fixture.VitestVersion.StartsWith("4.0.", StringComparison.Ordinal))
+        {
+            // Vitest 4.0 fails the run (close() rejects).
+            var run = handle.Result(TestCaseFactory.RunErrorsFqn);
+            Assert.AreEqual(TestOutcome.Failed, run.Outcome);
+            StringAssert.Contains(run.ErrorMessage, "global teardown exploded");
+        }
+        else
+        {
+            // Vitest 4.1+ only logs it and passes; the adapter warns.
+            Assert.IsFalse(handle.Results.Any(r => r.TestCase.FullyQualifiedName == TestCaseFactory.RunErrorsFqn));
+            Assert.IsTrue(handle.Messages.Any(m => m.Level == TestMessageLevel.Warning && m.Message.Contains("global teardown exploded", StringComparison.Ordinal)));
+        }
+    }
+
+    [TestMethod]
     public void AProjectWithoutTestsPasses()
     {
         var empty = Fixture.CreateSource(Fixture.Root, config: "vitest.empty.config.js");
@@ -343,10 +367,5 @@ public sealed class FixtureTests
         Assert.HasCount(3, handle.Results);
     }
 
-    private static TestCase Relocate(TestCase testCase, string newSource)
-    {
-        var copy = new TestCase(testCase.FullyQualifiedName, testCase.ExecutorUri, newSource) { CodeFilePath = testCase.CodeFilePath, LineNumber = testCase.LineNumber };
-        copy.SetPropertyValue(VitestProperties.Names, testCase.GetPropertyValue(VitestProperties.Names));
-        return copy;
-    }
+    private static TestCase Relocate(TestCase testCase, string newSource) => testCase.Relocated(newSource);
 }

@@ -85,8 +85,9 @@ per-version folder under the temp directory when needed. It:
    is not held until the file ends: if a later test of the file hangs and the run is
    stopped, the results that were already known must not be lost. Console output that
    arrives after its test's result is logged separately.
-6. Ends with an `end` message, closes Vitest (bounded wait), waits until stdout is
-   flushed, then exits.
+6. Ends with an `end` message, closes Vitest (bounded wait; this runs the global
+   teardown), waits until stdout is flushed, then exits. An error from closing is sent
+   as `fatal` after `end` (see Reporting).
 
 ### Test identity
 
@@ -168,7 +169,12 @@ without a discovery pass and creates TestCases from the result messages. With a
 - A file that cannot be loaded (syntax error, import error) becomes a synthetic test
   `<file> > (file failed to load)` in discovery and in runs, so it is visible and
   fails `dotnet test`.
-- Vitest's unhandled errors become a failed synthetic test `(Vitest errors)`.
+- Vitest's unhandled errors become a failed synthetic test `(Vitest errors)`. The
+  errors of all Vitest runs of one request (Vitest 4.0 may need several) are collected
+  and recorded as one result, together with the reason when the run broke off.
+- A global teardown that throws is reported as Vitest itself does: Vitest 4.0 rejects
+  `close()` and its CLI fails, so the adapter fails the run (`(Vitest errors)`);
+  Vitest 4.1 only logs it and passes, so the adapter logs a warning.
 
 ### Never hang
 

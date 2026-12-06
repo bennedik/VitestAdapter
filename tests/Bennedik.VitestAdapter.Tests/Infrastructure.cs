@@ -64,6 +64,18 @@ internal static class Fixture
         return source;
     }
 
+    /// <summary>The Vitest version installed in the fixture.</summary>
+    public static string VitestVersion => System.Text.Json.JsonDocument.Parse(
+        File.ReadAllText(Path.Combine(Root, "node_modules", "vitest", "package.json"))).RootElement.GetProperty("version").GetString()!;
+
+    /// <summary>A copy of a discovered test case for another source (marker file).</summary>
+    public static TestCase Relocated(this TestCase testCase, string newSource)
+    {
+        var copy = new TestCase(testCase.FullyQualifiedName, testCase.ExecutorUri, newSource) { CodeFilePath = testCase.CodeFilePath, LineNumber = testCase.LineNumber };
+        copy.SetPropertyValue(VitestProperties.Names, testCase.GetPropertyValue(VitestProperties.Names));
+        return copy;
+    }
+
     public static string Fqn(string relativeFile, params string[] names) => string.Join(" > ", [relativeFile, .. names]);
 
     private static string FindRepositoryRoot()

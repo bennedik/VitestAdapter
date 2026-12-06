@@ -261,4 +261,26 @@ public sealed class ProcessTests
         Assert.HasCount(8, handle.Results);
         Assert.IsTrue(handle.Results.All(r => r.Outcome == TestOutcome.Passed), string.Join(Environment.NewLine, handle.Results.Select(r => r.ErrorMessage)));
     }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void UnhandledErrorsOfSeveralRunsAreAllReported()
+    {
+        // Vitest 4.0 selections run as several Vitest runs, each with its own errors.
+        var script = FakeRunner.Write("""
+            send({ type: 'result', test: test('test/a.test.js > one', ['one']), outcome: 'passed', durationMs: 1, errors: [], output: [] });
+            send({ type: 'unhandledErrors', errors: [{ message: 'first rejection' }] });
+            send({ type: 'unhandledErrors', errors: [{ message: 'second rejection', frames: [{ method: 'later', file: 'C:/project/test/b.test.js', line: 7 }] }] });
+            send({ type: 'end', reason: 'failed' });
+            """);
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+
+        var run = handle.Result(TestCaseFactory.RunErrorsFqn);
+        Assert.AreEqual(TestOutcome.Failed, run.Outcome);
+        StringAssert.Contains(run.ErrorMessage, "first rejection");
+        StringAssert.Contains(run.ErrorMessage, "second rejection");
+        StringAssert.Contains(run.ErrorStackTrace, "at later in");
+    }
 }

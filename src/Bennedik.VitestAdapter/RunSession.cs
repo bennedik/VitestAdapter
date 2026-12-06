@@ -23,6 +23,9 @@ internal sealed class RunSession
 
     private readonly HashSet<string> started = new(StringComparer.Ordinal);
     private readonly HashSet<string> finished = new(StringComparer.Ordinal);
+    /// <summary>Unhandled errors of all Vitest runs of this request (Vitest 4.0 may need several).</summary>
+    private readonly List<ErrorInfo> unhandledErrors = [];
+
     private readonly Dictionary<string, List<ErrorInfo>> loadErrors = new(TestCaseFactory.PathComparer);
 
     public RunSession(string source, AdapterSettings settings, IFrameworkHandle handle, List<TestCase>? requested, string? scriptPath)
@@ -158,14 +161,9 @@ internal sealed class RunSession
             }
 
             case "unhandledErrors":
-            {
-                var errors = message.Errors ?? [];
-                var testCase = RunErrorsTestCase();
-                Record(ResultFactory.Failed(testCase,
-                    "Vitest reported unhandled errors during the run:" + Environment.NewLine + ResultFactory.FormatMessages(errors),
-                    ResultFactory.FormatStacks(errors)));
+                // Recorded in Finish, together with those of later runs of this request.
+                unhandledErrors.AddRange(message.Errors ?? []);
                 break;
-            }
 
             case "output" when message.Output is { Count: > 0 }:
             {
@@ -207,6 +205,11 @@ internal sealed class RunSession
             }
 
             var kind = KindOf(testCase);
+            if (kind == TestCaseFactory.RunErrorsKind && unhandledErrors.Count > 0)
+            {
+                continue; // Recorded below.
+            }
+
             var file = string.IsNullOrEmpty(testCase.CodeFilePath) ? null : Path.GetFullPath(testCase.CodeFilePath);
             if (file is not null && loadErrors.TryGetValue(file, out var errors))
             {
@@ -242,9 +245,21 @@ internal sealed class RunSession
         // A broken run that no failed result shows (a run of everything, or a fatal error
         // after every selected test passed): make it visible as a failed test, so that
         // Test Explorer and dotnet test do not show only passing results.
+        // Unhandled errors from every Vitest run of the request go into one result.
+        var runErrors = new List<string>();
         if (broken && (requested is null || !breakShown))
         {
-            Record(ResultFactory.Failed(RunErrorsTestCase(), outcome.Describe(settings.TimeoutSeconds)));
+            runErrors.Add(outcome.Describe(settings.TimeoutSeconds));
+        }
+
+        if (unhandledErrors.Count > 0)
+        {
+            runErrors.Add("Vitest reported unhandled errors during the run:" + Environment.NewLine + ResultFactory.FormatMessages(unhandledErrors));
+        }
+
+        if (runErrors.Count > 0)
+        {
+            Record(ResultFactory.Failed(RunErrorsTestCase(), string.Join(Environment.NewLine + Environment.NewLine, runErrors), ResultFactory.FormatStacks(unhandledErrors)));
         }
     }
 
