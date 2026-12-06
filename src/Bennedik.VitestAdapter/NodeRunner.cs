@@ -185,10 +185,12 @@ internal sealed class NodeRunner
 
             if (sinceExitOrKill is not null)
             {
-                // The process is gone (or being killed). Read what it wrote, but a child
-                // process may still hold stdout open: stop after 3 s without output, or
-                // 30 s in all.
-                if ((!lineTaken && sinceExitOrKill.Elapsed > TimeSpan.FromSeconds(3)) || sinceExitOrKill.Elapsed > TimeSpan.FromSeconds(30)) break;
+                // The process is gone (or being killed). Once its stdout is closed, read
+                // everything it wrote, however long the results take to record. While a
+                // child process still holds stdout open, stop after 3 s without output, or
+                // OpenPipeLimit in all.
+                if (lines.IsAddingCompleted) continue;
+                if ((!lineTaken && sinceExitOrKill.Elapsed > TimeSpan.FromSeconds(3)) || sinceExitOrKill.Elapsed > settings.OpenPipeLimit) break;
                 continue;
             }
 

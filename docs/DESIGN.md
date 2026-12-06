@@ -66,7 +66,9 @@ per-version folder under the temp directory when needed. It:
    so the project's own Vitest version is used. Minimum: Vitest 4.0 (needs the
    reporter API with `onTestCaseResult` and `TestSpecification`). Version
    differences are handled in the runner: `standalone()` (4.1) or `init()` (4.0), and
-   per-file filters (4.1) or one global name pattern (4.0).
+   per-file filters (4.1) or one run per selected file with a global name pattern
+   (4.0). With no test files, `start()` throws after ending the run even with
+   `passWithNoTests`; the runner ignores exactly that error.
 2. Creates Vitest with `watch: false`, `includeTaskLocation: true`, coverage off,
    `passWithNoTests`, and only its own reporter. Vitest's own log output is sent to
    stderr, so stdout carries only protocol lines.
@@ -128,10 +130,13 @@ them. For such a file the request also carries the Vitest task ids of the select
 tests from discovery; Vitest 4.1+ runs only tests that match a name **and** an id. If
 the file changed since discovery and an id now points to a different test, that test
 does not match the name, so nothing extra runs and the selected test is reported as
-not found (rediscover). Vitest 4.0 has neither per-file filter; the runner then passes
-one name pattern for all files as Vitest's global `testNamePattern`, so on 4.0 tests
-with the same name still run together. In every case results are mapped back by FQN
-and only requested FQNs are recorded.
+not found (rediscover). Vitest 4.0 has neither per-file filter, only a global
+`testNamePattern` (`setGlobalTestNamePattern`). The runner then starts one Vitest run
+per file that selects tests by name, with that file's pattern, and one run for the
+files that run whole, without a pattern, so no pattern selects tests in another file;
+the request ends once, after the last run. On 4.0 tests with the same name in one file
+still run together. In every case results are mapped back by FQN and only requested
+FQNs are recorded.
 
 Selecting `(Vitest errors)` runs all tests: unhandled errors belong to no file, and
 only a full run can show they are gone. Selecting a `(suite error)` or `(file error)`
@@ -148,13 +153,18 @@ without a discovery pass and creates TestCases from the result messages. With a
   stdout/stderr as `StandardOutCategory` / `StandardErrorCategory` messages.
 - Stack frames from Vitest's source-mapped `stacks` are written as
   `at <function> in <file>:line <n>`, the form Test Explorer turns into links.
-- A failing `beforeAll` / suite error: tests of that suite that did not run are
-  reported as failed with the suite's error.
+- A failing `beforeAll` / suite error: tests of that suite that Vitest skipped
+  because of it are reported as failed with the suite's error. Tests skipped on
+  purpose (`it.skip`, `it.todo`, filtered out, or `ctx.skip()` while running) stay
+  skipped and never take over a suite's error.
 - Errors of a suite or file that no test result carries (a failing `afterAll` after
-  passing tests, a `describe` callback that throws) become a failed synthetic test
-  `<file> > <describe path> > (suite error)` or `<file> > (file error)`. It is
-  recorded even in a run of selected tests that did not include it, so the failure
-  cannot hide behind passing tests.
+  passing tests, a hook of a `describe` without tests, a `describe` callback that
+  throws) become a failed synthetic test `<file> > <describe path> > (suite error)` or
+  `<file> > (file error)`. Every suite and file gets that name when FQNs are computed,
+  after the tests and in the same namespace, so it gets a ` [n]` suffix if a real test
+  or another suite already has it, and the suffix does not depend on which suites
+  fail. It is recorded even in a run of selected tests that did not include it, so the
+  failure cannot hide behind passing tests.
 - A file that cannot be loaded (syntax error, import error) becomes a synthetic test
   `<file> > (file failed to load)` in discovery and in runs, so it is visible and
   fails `dotnet test`.
@@ -176,6 +186,12 @@ without a discovery pass and creates TestCases from the result messages. With a
     silently;
   - **NotFound** when the run completed normally but the test does not exist any
     more (renamed or deleted since discovery).
+- A broken run that no failed result shows (a run of everything, or a fatal error
+  after every selected test had passed) is recorded as a failed `(Vitest errors)`.
+- After the process has exited, everything it wrote is read and recorded, however
+  slowly Visual Studio takes the results. Only while something else (a child process)
+  still holds stdout open does the adapter stop reading: after 3 s without output, or
+  30 s in all.
 
 ## Supported versions
 

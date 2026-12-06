@@ -14,7 +14,8 @@ namespace Bennedik.VitestAdapter.Tests;
 public sealed class FixtureTests
 {
     private const string Basic = "test/basic.test.js";
-    private const string AfterAllError = "test/hooks.test.js > suite with failing afterAll > (suite error)";
+    private const string AfterAllError = "test/hooks.test.js > suite with failing afterAll > (suite error) [2]";
+    private const string EmptySuiteError = "test/hooks.test.js > suite without tests > (suite error)";
     private static List<TestCase> discovered = [];
     private static RecordingHandle runAll = new();
     private static string source = "";
@@ -43,10 +44,10 @@ public sealed class FixtureTests
     [TestMethod]
     public void DiscoversEveryTestOnceWithUniqueNames()
     {
-        // 176 Vitest tests + 1 synthetic test for the file that fails to load.
-        Assert.HasCount(177, discovered);
-        Assert.HasCount(177, discovered.Select(t => t.FullyQualifiedName).Distinct().ToList());
-        Assert.HasCount(177, discovered.Select(t => t.Id).Distinct().ToList());
+        // 178 Vitest tests + 1 synthetic test for the file that fails to load.
+        Assert.HasCount(179, discovered);
+        Assert.HasCount(179, discovered.Select(t => t.FullyQualifiedName).Distinct().ToList());
+        Assert.HasCount(179, discovered.Select(t => t.Id).Distinct().ToList());
     }
 
     [TestMethod]
@@ -107,8 +108,8 @@ public sealed class FixtureTests
     [TestMethod]
     public void RunAllReportsEveryDiscoveredTestOnce()
     {
-        // Plus the afterAll failure, which only a run can find.
-        var runOnly = new[] { AfterAllError };
+        // Plus the afterAll failures, which only a run can find.
+        var runOnly = new[] { AfterAllError, EmptySuiteError };
         CollectionAssert.AreEquivalent(
             discovered.Select(t => t.FullyQualifiedName).Concat(runOnly).ToList(),
             runAll.Results.Select(r => r.TestCase.FullyQualifiedName).ToList());
@@ -122,9 +123,9 @@ public sealed class FixtureTests
     public void RunAllOutcomesMatchVitest()
     {
         var outcomes = runAll.Results.GroupBy(r => r.Outcome).ToDictionary(g => g.Key, g => g.Count());
-        Assert.AreEqual(8, outcomes[TestOutcome.Failed]);
-        Assert.AreEqual(3, outcomes[TestOutcome.Skipped]);
-        Assert.AreEqual(167, outcomes[TestOutcome.Passed]);
+        Assert.AreEqual(9, outcomes[TestOutcome.Failed]);
+        Assert.AreEqual(4, outcomes[TestOutcome.Skipped]);
+        Assert.AreEqual(168, outcomes[TestOutcome.Passed]);
     }
 
     [TestMethod]
@@ -166,6 +167,30 @@ public sealed class FixtureTests
         Assert.AreEqual(TestOutcome.Failed, error.Outcome);
         StringAssert.Contains(error.ErrorMessage, "afterAll exploded");
         Assert.AreEqual(Path.Combine(Fixture.Root, "test", "hooks.test.js"), error.TestCase.CodeFilePath);
+        Assert.AreEqual("(suite error) [2]", error.TestCase.DisplayName);
+
+        // The real test named "(suite error)" and the skipped test keep their own outcomes.
+        Assert.AreEqual(TestOutcome.Passed, runAll.Result(Fixture.Fqn("test/hooks.test.js", "suite with failing afterAll", "(suite error)")).Outcome);
+        Assert.AreEqual(TestOutcome.Skipped, runAll.Result(Fixture.Fqn("test/hooks.test.js", "suite with failing afterAll", "is skipped on purpose")).Outcome);
+    }
+
+    [TestMethod]
+    public void AFailingHookOfASuiteWithoutTestsIsNotHidden()
+    {
+        var error = runAll.Result(EmptySuiteError);
+        Assert.AreEqual(TestOutcome.Failed, error.Outcome);
+        StringAssert.Contains(error.ErrorMessage, "afterAll of an empty suite exploded");
+    }
+
+    [TestMethod]
+    public void AProjectWithoutTestsPasses()
+    {
+        var empty = Fixture.CreateSource(Fixture.Root, config: "vitest.empty.config.js");
+        var handle = new RecordingHandle();
+
+        new VitestExecutor().RunTests([empty], null, handle);
+
+        Assert.IsEmpty(handle.Results, string.Join(Environment.NewLine, handle.Results.Select(r => $"{r.TestCase.FullyQualifiedName}: {r.ErrorMessage}")));
     }
 
     [TestMethod]

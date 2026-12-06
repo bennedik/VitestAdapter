@@ -98,7 +98,7 @@ internal static partial class TestCaseFactory
         var describes = info.Names.Length > 1 ? string.Join(" > ", info.Names[..^1]) : null;
         var testCase = new TestCase(info.Fqn, VitestExecutor.ExecutorUri, source)
         {
-            DisplayName = title,
+            DisplayName = title + DuplicateSuffix(info.Fqn),
             CodeFilePath = ToLocalPath(info.File),
             LineNumber = Math.Max(1, info.Line),
         };

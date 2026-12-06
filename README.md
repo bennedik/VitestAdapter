@@ -99,8 +99,9 @@ A test's fully qualified name is its file and describe path:
   (source-mapped, so TypeScript lines are right).
 - Each test shows only its own `console` output.
 - A test file that cannot be loaded appears as a failing test `(file failed to load)`.
-- A failing `afterAll` (or another suite error that no test carries) appears as a
-  failing test `(suite error)` or `(file error)`, even when all tests passed.
+- A failing `afterAll` (or another suite error that no test carries, such as a hook of a
+  `describe` without tests) appears as a failing test `(suite error)` or `(file error)`,
+  even when all tests passed. Skipped tests stay skipped.
 - Unhandled errors and broken runs appear as a failing test `(Vitest errors)`, so
   `dotnet test` cannot pass silently.
 - Cancel works (the Node process tree is stopped), and a run always ends: tests without a

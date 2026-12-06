@@ -116,7 +116,60 @@ function computeFqns(module) {
         countByName.set(name, (countByName.get(name) ?? 0) + 1);
     }
     byId.ambiguous = new Set(tests.filter((t) => countByName.get(namePath(t).join(' ')) > 1).map((t) => t.id));
+
+    // Every suite and the file get a name for a synthetic "(suite error)" test, whether
+    // or not they fail, so the name of one does not depend on which others fail. They
+    // come after the tests and share their namespace, so they cannot collide.
+    byId.synthetic = new Map();
+    for (const owner of [module, ...module.children.allSuites()]) {
+        const base = [rel, ...syntheticNames(module, owner)].join(' > ');
+        let fqn = base;
+        for (let n = 2; used.has(fqn); n++) fqn = `${base} [${n}]`;
+        used.add(fqn);
+        byId.synthetic.set(owner.id, fqn);
+    }
     return byId;
+}
+
+const SUITE_ERROR_TITLE = '(suite error)';
+const FILE_ERROR_TITLE = '(file error)';
+
+function syntheticNames(module, owner) {
+    return owner === module ? [FILE_ERROR_TITLE] : [...namePath(owner), SUITE_ERROR_TITLE];
+}
+
+/** The synthetic test that carries the errors of a suite or module. */
+function suiteErrorInfo(module, owner, fqns) {
+    return {
+        fqn: fqns.synthetic.get(owner.id),
+        file: module.moduleId,
+        relativeFile: module.relativeModuleId.replace(/\\/g, '/'),
+        names: syntheticNames(module, owner),
+        line: owner.location?.line ?? 1,
+        column: owner.location?.column ?? 0,
+    };
+}
+
+/**
+ * Messages for the errors of a file and its suites that no test result carries:
+ * a file without tests that failed (load error), or a suite / file error (e.g. a
+ * failing afterAll, or a hook of a describe without tests).
+ */
+function ownerErrorMessages(module, fqns, isShown) {
+    const messages = [];
+    const moduleErrors = module.errors();
+    if (moduleErrors.length > 0 && !isShown(module)) {
+        messages.push(fqns.size === 0
+            ? { type: 'moduleError', module: moduleInfo(module), errors: moduleErrors.map(serializeError) }
+            : { type: 'suiteError', test: suiteErrorInfo(module, module, fqns), errors: moduleErrors.map(serializeError) });
+    }
+    for (const suite of module.children.allSuites()) {
+        const errors = suite.errors();
+        if (errors.length > 0 && !isShown(suite)) {
+            messages.push({ type: 'suiteError', test: suiteErrorInfo(module, suite, fqns), errors: errors.map(serializeError) });
+        }
+    }
+    return messages;
 }
 
 function testInfo(test, fqns) {
@@ -166,9 +219,8 @@ async function loadVitest(root) {
     return { module, version };
 }
 
-async function createVitestInstance(vitestNode, request, reporter, extraOptions = {}) {
+async function createVitestInstance(vitestNode, request, reporter) {
     const options = {
-        ...extraOptions,
         watch: false,
         root: request.root,
         includeTaskLocation: true,
@@ -214,19 +266,8 @@ async function discover(vitestNode, request) {
             for (const test of module.children.allTests()) {
                 send({ type: 'test', test: testInfo(test, fqns) });
             }
-            const errors = module.errors();
-            const hasTests = fqns.size > 0;
-            if (errors.length > 0 && !hasTests) {
-                send({ type: 'moduleError', module: moduleInfo(module), errors: errors.map(serializeError) });
-            } else if (hasTests) {
-                // E.g. a describe callback that throws after some tests were collected.
-                for (const owner of [module, ...module.children.allSuites()]) {
-                    const ownErrors = owner.errors();
-                    if (ownErrors.length > 0) {
-                        send({ type: 'suiteError', test: suiteErrorInfo(module, owner), errors: ownErrors.map(serializeError) });
-                    }
-                }
-            }
+            // E.g. a file that fails to load, or a describe callback that throws.
+            for (const message of ownerErrorMessages(module, fqns, () => false)) send(message);
         }
         for (const error of result.unhandledErrors ?? []) {
             send({ type: 'log', level: 'error', message: `Vitest error during discovery: ${error?.stack ?? error?.message ?? error}` });
@@ -240,9 +281,6 @@ async function discover(vitestNode, request) {
 // ---------------------------------------------------------------------------
 // Run
 
-const SUITE_ERROR_TITLE = '(suite error)';
-const FILE_ERROR_TITLE = '(file error)';
-
 class AdapterReporter {
     constructor() {
         this.fqnsByModule = new Map();   // moduleId -> Map(testId -> fqn)
@@ -250,7 +288,6 @@ class AdapterReporter {
         this.held = new Map();           // moduleId -> [{ test, at }] finished, not yet sent
         this.reported = new Set();       // testId
         this.selections = new Map();     // normalized moduleId -> { pattern, ids } (partial runs)
-        this.erroredModules = new Set(); // moduleId with a reported moduleError
         this.shownErrors = new Set();    // id of a module/suite whose errors a test result carried
         this.ended = false;
         this.timer = setInterval(() => this.sendHeld(Date.now() - RESULT_HOLD_MS), 250);
@@ -342,20 +379,13 @@ class AdapterReporter {
             }
         }
 
-        const moduleErrors = module.errors();
-        if (tests.length === 0) {
-            if (moduleErrors.length > 0 && !this.erroredModules.has(module.moduleId)) {
-                this.erroredModules.add(module.moduleId);
-                send({ type: 'moduleError', module: moduleInfo(module), errors: moduleErrors.map(serializeError) });
-            }
-        } else {
-            // Errors no test result carries, e.g. a failing afterAll after passing tests.
-            for (const owner of [module, ...module.children.allSuites()]) {
-                const errors = owner.errors();
-                if (errors.length === 0 || this.shownErrors.has(owner.id)) continue;
-                this.shownErrors.add(owner.id);
-                send({ type: 'suiteError', test: suiteErrorInfo(module, owner), errors: errors.map(serializeError) });
-            }
+        // Errors no test result carries, e.g. a failing afterAll after passing tests, or
+        // a hook of a describe without tests. Each is sent once.
+        for (const message of ownerErrorMessages(module, fqns, (owner) => this.shownErrors.has(owner.id))) {
+            send(message);
+        }
+        for (const owner of [module, ...module.children.allSuites()]) {
+            if (owner.errors().length > 0) this.shownErrors.add(owner.id);
         }
 
         // Console output of hooks and module-level code: not owned by a test.
@@ -372,7 +402,7 @@ class AdapterReporter {
     emitResult(test, result) {
         let outcome = result.state;             // passed | failed | skipped
         let errors = (result.errors ?? []).map(serializeError);
-        if (outcome === 'skipped') {
+        if (outcome === 'skipped' && wasSkippedBySuiteFailure(test)) {
             // Skipped because a beforeAll (or the suite itself) failed: fail with that error.
             const inherited = [];
             for (let p = test.parent; p; p = p.type === 'module' ? null : p.parent) {
@@ -403,7 +433,6 @@ class AdapterReporter {
     }
 
     onTestRunEnd(modules, unhandledErrors, reason) {
-        clearInterval(this.timer);
         for (const module of modules) this.flushModule(module);
         this.sendHeld();
         const orphanLogs = [...this.logsByTask.values()].flat();
@@ -412,23 +441,26 @@ class AdapterReporter {
         if (unhandledErrors && unhandledErrors.length > 0) {
             send({ type: 'unhandledErrors', errors: unhandledErrors.map(serializeError) });
         }
+        this.reason = this.reason === 'failed' ? 'failed' : reason;
+        // With several Vitest runs in one request (Vitest 4.0), run() ends the request.
+        if (!this.deferEnd) this.end();
+    }
+
+    end() {
+        clearInterval(this.timer);
         this.ended = true;
-        send({ type: 'end', reason });
+        send({ type: 'end', reason: this.reason ?? 'passed' });
     }
 }
 
-/** The synthetic test that carries the errors of a suite or module. */
-function suiteErrorInfo(module, owner) {
-    const rel = module.relativeModuleId.replace(/\\/g, '/');
-    const names = owner === module ? [FILE_ERROR_TITLE] : [...namePath(owner), SUITE_ERROR_TITLE];
-    return {
-        fqn: [rel, ...names].join(' > '),
-        file: module.moduleId,
-        relativeFile: rel,
-        names,
-        line: owner.location?.line ?? 1,
-        column: owner.location?.column ?? 0,
-    };
+/**
+ * A test that was meant to run but never started: Vitest skipped it because a hook or
+ * its suite failed. Not it.skip / it.todo / filtered out (options.mode), and not a test
+ * that ran and skipped itself (ctx.skip(); its result has a duration).
+ */
+function wasSkippedBySuiteFailure(test) {
+    if (test.options.mode === 'skip' || test.options.mode === 'todo') return false;
+    return test.task?.result?.duration === undefined;
 }
 
 /** True for Vitest 4.0, which ignores a specification's testNamePattern and testIds. */
@@ -443,16 +475,16 @@ function namePattern(names) {
 
 async function run(vitestNode, request, version) {
     const reporter = new AdapterReporter();
-    const extraOptions = {};
-    if (request.files && lacksSpecFilters(version) && request.files.every((f) => f.names && f.names.length > 0)) {
-        // One pattern for all files; it may select a few extra tests, whose results
-        // the adapter ignores.
-        extraOptions.testNamePattern = namePattern(request.files.flatMap((f) => f.names));
-    }
-    const vitest = await createVitestInstance(vitestNode, request, reporter, extraOptions);
+    const vitest = await createVitestInstance(vitestNode, request, reporter);
     try {
         if (!request.files) {
-            await vitest.start();
+            try {
+                await vitest.start();
+            } catch (error) {
+                // Even with passWithNoTests, start() ends the run and then throws when
+                // the project has no test files. That is not a failure here.
+                if (error?.code !== 'VITEST_FILES_NOT_FOUND') throw error;
+            }
         } else {
             const wanted = new Map();
             for (const entry of request.files) {
@@ -460,6 +492,7 @@ async function run(vitestNode, request, version) {
             }
             const all = await vitest.globTestSpecifications();
             const specs = [];
+            const patterns = new Map(); // spec -> name pattern
             const found = new Set();
             for (const spec of all) {
                 const key = normalizePath(spec.moduleId);
@@ -470,10 +503,11 @@ async function run(vitestNode, request, version) {
                     const pattern = namePattern(entry.names);
                     spec.testNamePattern = pattern;
                     // Vitest 4.1+ runs a test only if it matches both the pattern and the
-                    // ids. 4.0 ignores both here (see lacksSpecFilters).
+                    // ids. 4.0 ignores both here (see below).
                     const ids = entry.ids && entry.ids.length > 0 ? new Set(entry.ids) : null;
                     if (ids) spec.testIds = [...ids];
                     reporter.selections.set(key, { pattern, ids });
+                    patterns.set(spec, pattern);
                 }
                 specs.push(spec);
             }
@@ -486,10 +520,26 @@ async function run(vitestNode, request, version) {
                 // standalone() is 4.1+; 4.0 has init() (deprecated in 4.1).
                 if (typeof vitest.standalone === 'function') await vitest.standalone();
                 else await vitest.init();
-                await vitest.runTestSpecifications(specs, false);
+                if (!lacksSpecFilters(version)) {
+                    await vitest.runTestSpecifications(specs, false);
+                } else {
+                    // Vitest 4.0 only has a global name pattern: one run per file that
+                    // selects tests by name, and one run for the files that run whole,
+                    // so a pattern never selects tests in another file.
+                    const groups = specs.filter((s) => patterns.has(s)).map((s) => ({ specs: [s], pattern: patterns.get(s) }));
+                    const whole = specs.filter((s) => !patterns.has(s));
+                    if (whole.length > 0) groups.push({ specs: whole, pattern: undefined });
+                    reporter.deferEnd = true;
+                    for (const group of groups) {
+                        vitest.setGlobalTestNamePattern(group.pattern ?? '');
+                        await vitest.runTestSpecifications(group.specs, false);
+                    }
+                    reporter.deferEnd = false;
+                    reporter.end();
+                }
             }
         }
-        if (!reporter.ended) send({ type: 'end', reason: 'passed' });
+        if (!reporter.ended) reporter.end();
     } finally {
         clearInterval(reporter.timer);
         await closeVitest(vitest);

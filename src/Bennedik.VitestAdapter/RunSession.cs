@@ -197,6 +197,7 @@ internal sealed class RunSession
             ? requested.Values.Where(t => !finished.Contains(t.FullyQualifiedName)).ToList()
             : created.Values.Where(t => started.Contains(t.FullyQualifiedName) && !finished.Contains(t.FullyQualifiedName)).ToList();
 
+        var breakShown = false;
         foreach (var testCase in missing)
         {
             if (outcome.Cancelled)
@@ -214,6 +215,7 @@ internal sealed class RunSession
             else if (broken)
             {
                 Record(ResultFactory.Failed(testCase, "Vitest did not report a result for this test. " + outcome.Describe(settings.TimeoutSeconds)));
+                breakShown = true;
             }
             else if (kind == TestCaseFactory.LoadErrorKind)
             {
@@ -237,9 +239,10 @@ internal sealed class RunSession
             }
         }
 
-        // Nothing at all could be reported for a broken "run all": make the failure visible
-        // as a test, so that dotnet test fails.
-        if (broken && requested is null)
+        // A broken run that no failed result shows (a run of everything, or a fatal error
+        // after every selected test passed): make it visible as a failed test, so that
+        // Test Explorer and dotnet test do not show only passing results.
+        if (broken && (requested is null || !breakShown))
         {
             Record(ResultFactory.Failed(RunErrorsTestCase(), outcome.Describe(settings.TimeoutSeconds)));
         }

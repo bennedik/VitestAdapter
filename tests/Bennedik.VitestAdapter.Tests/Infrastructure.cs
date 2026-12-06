@@ -25,7 +25,14 @@ internal sealed class RecordingHandle : IFrameworkHandle, ITestCaseDiscoverySink
 
     public void SendMessage(TestMessageLevel testMessageLevel, string message) => Messages.Enqueue((testMessageLevel, message));
     public void RecordStart(TestCase testCase) => Started.Enqueue(testCase);
-    public void RecordResult(TestResult testResult) => Results.Enqueue(testResult);
+    /// <summary>Simulates a slow result sink (Visual Studio under load).</summary>
+    public TimeSpan RecordDelay { get; set; }
+
+    public void RecordResult(TestResult testResult)
+    {
+        if (RecordDelay > TimeSpan.Zero) Thread.Sleep(RecordDelay);
+        Results.Enqueue(testResult);
+    }
     public void RecordEnd(TestCase testCase, TestOutcome outcome) { }
     public void RecordAttachments(IList<AttachmentSet> attachmentSets) { }
     public int LaunchProcessWithDebuggerAttached(string filePath, string? workingDirectory, string? arguments, IDictionary<string, string?>? environmentVariables) => throw new NotSupportedException();
@@ -47,13 +54,13 @@ internal static class Fixture
     }
 
     /// <summary>A fake test dll path with a marker file, in a fresh temp folder.</summary>
-    public static string CreateSource(string root, int timeoutSeconds = 300)
+    public static string CreateSource(string root, int timeoutSeconds = 300, string config = "")
     {
         var directory = Path.Combine(Path.GetTempPath(), "VitestAdapterTests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var source = Path.Combine(directory, "Fixture.Tests.dll");
         File.WriteAllText(Path.ChangeExtension(source, ".vitest.json"),
-            $$"""{ "root": "{{root.Replace('\\', '/')}}", "config": "", "nodePath": "", "timeoutSeconds": "{{timeoutSeconds}}" }""");
+            $$"""{ "root": "{{root.Replace('\\', '/')}}", "config": "{{config}}", "nodePath": "", "timeoutSeconds": "{{timeoutSeconds}}" }""");
         return source;
     }
 
@@ -89,11 +96,11 @@ internal static class FakeRunner
         return path;
     }
 
-    public static AdapterSettings Settings(int timeoutSeconds = 300, double exitGraceSeconds = 10)
+    public static AdapterSettings Settings(int timeoutSeconds = 300, double exitGraceSeconds = 10, double openPipeSeconds = 30)
     {
         var root = Path.Combine(Path.GetTempPath(), "VitestAdapterTests");
         Directory.CreateDirectory(root);
-        return new AdapterSettings { Root = root, TimeoutSeconds = timeoutSeconds, ExitGracePeriod = TimeSpan.FromSeconds(exitGraceSeconds) };
+        return new AdapterSettings { Root = root, TimeoutSeconds = timeoutSeconds, ExitGracePeriod = TimeSpan.FromSeconds(exitGraceSeconds), OpenPipeLimit = TimeSpan.FromSeconds(openPipeSeconds) };
     }
 
     public static TestCase TestCase(string fqn, params string[] names)

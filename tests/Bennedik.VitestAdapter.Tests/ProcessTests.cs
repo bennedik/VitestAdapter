@@ -223,4 +223,42 @@ public sealed class ProcessTests
         Assert.AreEqual(TestOutcome.Failed, error.Outcome);
         StringAssert.Contains(error.ErrorMessage, "afterAll boom");
     }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void AFatalErrorAfterEverySelectedTestPassedFailsTheRun()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'result', test: test('test/a.test.js > one', ['one']), outcome: 'passed', durationMs: 1, errors: [], output: [] });
+            send({ type: 'end', reason: 'passed' });
+            send({ type: 'fatal', error: { message: 'teardown boom' } });
+            setTimeout(() => process.exit(1), 50);
+            """);
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
+        var run = handle.Result(TestCaseFactory.RunErrorsFqn);
+        Assert.AreEqual(TestOutcome.Failed, run.Outcome, "Only passing results must not remain when the run failed.");
+        StringAssert.Contains(run.ErrorMessage, "teardown boom");
+    }
+
+    [TestMethod]
+    [Timeout(60_000, CooperativeCancellation = true)]
+    public void ResultsBufferedBeforeTheProcessExitedAreAllRead()
+    {
+        // The process is long gone while a slow result sink still works through its output.
+        var script = FakeRunner.Write("""
+            for (let i = 1; i <= 8; i++) send({ type: 'result', test: test(`test/a.test.js > t${i}`, [`t${i}`]), outcome: 'passed', durationMs: 1, errors: [], output: [] });
+            send({ type: 'end', reason: 'passed' });
+            """);
+        var handle = new RecordingHandle { RecordDelay = TimeSpan.FromMilliseconds(400) };
+        var requested = Enumerable.Range(1, 8).Select(i => FakeRunner.TestCase($"test/a.test.js > t{i}", $"t{i}")).ToList();
+
+        new RunSession("x.dll", FakeRunner.Settings(openPipeSeconds: 1), handle, requested, script).Run(CancellationToken.None);
+
+        Assert.HasCount(8, handle.Results);
+        Assert.IsTrue(handle.Results.All(r => r.Outcome == TestOutcome.Passed), string.Join(Environment.NewLine, handle.Results.Select(r => r.ErrorMessage)));
+    }
 }

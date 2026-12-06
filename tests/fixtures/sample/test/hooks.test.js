@@ -21,4 +21,13 @@ describe('suite with failing afterAll', () => {
     });
 
     it('passes before the hook fails', () => {});
+    it.skip('is skipped on purpose', () => {});
+    // Its name must not swallow the synthetic test that reports the afterAll error.
+    it('(suite error)', () => {});
+});
+
+describe('suite without tests', () => {
+    afterAll(() => {
+        throw new Error('afterAll of an empty suite exploded');
+    });
 });

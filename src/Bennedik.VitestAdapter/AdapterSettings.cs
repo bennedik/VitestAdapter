@@ -26,6 +26,12 @@ internal sealed record AdapterSettings
     /// <summary>Time the Node process gets to exit after Vitest finished. Not configurable in the marker.</summary>
     public TimeSpan ExitGracePeriod { get; init; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// How long to keep reading after the process is gone while something (a child
+    /// process) still holds its stdout open. Not set from the marker; tests shorten it.
+    /// </summary>
+    public TimeSpan OpenPipeLimit { get; init; } = TimeSpan.FromSeconds(30);
+
     public static string MarkerPathFor(string source)
     {
         var directory = Path.GetDirectoryName(source) ?? "";
