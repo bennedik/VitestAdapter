@@ -13,6 +13,10 @@ internal sealed record RunnerOutcome
     public bool Ended { get; init; }
     public bool Cancelled { get; init; }
     public bool TimedOut { get; init; }
+
+    /// <summary>All tests had finished, but Vitest did not close (global teardown) within the announced deadline.</summary>
+    public bool ClosingTimedOut { get; init; }
+    public TimeSpan ClosingLimit { get; init; }
     public int? ExitCode { get; init; }
 
     /// <summary>A fatal error the runner reported, or why the process could not start.</summary>
@@ -25,6 +29,7 @@ internal sealed record RunnerOutcome
     public string Describe(int timeoutSeconds)
     {
         if (Cancelled) return "The test run was cancelled.";
+        if (ClosingTimedOut) return $"All tests had finished, but Vitest did not finish closing (global teardown) within {ClosingLimit.TotalSeconds:0} s, so it was stopped. Raise teardownTimeout in the Vitest config if the teardown needs longer.";
         if (TimedOut) return $"Vitest sent nothing for {timeoutSeconds} s (VitestTimeout), so the run was stopped. A test may be stuck in a synchronous loop.";
         if (FatalError is not null) return "Vitest failed: " + FatalError;
         if (!Ended) return $"Vitest exited (exit code {ExitCode?.ToString() ?? "unknown"}) before it finished." + (StderrTail.Length > 0 ? Environment.NewLine + StderrTail : "");
@@ -149,7 +154,11 @@ internal sealed class NodeRunner
 
         // While Vitest closes (global teardown) the runner may be silent for as long as it
         // announced; the inactivity timeout must not stop it before that.
+        // A synchronous teardown blocks the runner's own timer, so the deadline is enforced
+        // here too, whatever VitestTimeout is (even 0).
         TimeSpan? closingAllowance = null;
+        Stopwatch? sinceClosing = null;
+        var closingTimedOut = false;
 
         while (true)
         {
@@ -167,6 +176,7 @@ internal sealed class NodeRunner
                             break;
                         case "closing":
                             closingAllowance = TimeSpan.FromMilliseconds(Math.Max(0, message.TimeoutMs)) + settings.ExitGracePeriod;
+                            sinceClosing = Stopwatch.StartNew();
                             break;
                         case "fatal":
                             fatal = message.Error?.Message ?? "unknown error";
@@ -217,12 +227,17 @@ internal sealed class NodeRunner
                 Kill(process);
                 sinceExitOrKill = Stopwatch.StartNew();
             }
-            else if (!ended && timeout != Timeout.InfiniteTimeSpan && lastActivity.Elapsed > Longer(timeout, closingAllowance))
+            else if (!ended && sinceClosing is not null && sinceClosing.Elapsed > closingAllowance)
+            {
+                closingTimedOut = true;
+                logger.SendMessage(TestMessageLevel.Error, $"[Vitest] Vitest did not finish closing (global teardown) within {closingAllowance.Value.TotalSeconds:0} s; stopping it.");
+                Kill(process);
+                sinceExitOrKill = Stopwatch.StartNew();
+            }
+            else if (!ended && sinceClosing is null && timeout != Timeout.InfiniteTimeSpan && lastActivity.Elapsed > timeout)
             {
                 timedOut = true;
-                logger.SendMessage(TestMessageLevel.Error, closingAllowance is null
-                    ? $"[Vitest] No message from Vitest for {settings.TimeoutSeconds} s; stopping the run. Set <VitestTimeout> (seconds, 0 = never) to change this."
-                    : $"[Vitest] Vitest did not finish closing (global teardown) within {Longer(timeout, closingAllowance).TotalSeconds:0} s; stopping it.");
+                logger.SendMessage(TestMessageLevel.Error, $"[Vitest] No message from Vitest for {settings.TimeoutSeconds} s; stopping the run. Set <VitestTimeout> (seconds, 0 = never) to change this.");
                 Kill(process);
                 sinceExitOrKill = Stopwatch.StartNew();
             }
@@ -244,13 +259,13 @@ internal sealed class NodeRunner
             Ended = ended,
             Cancelled = cancelled,
             TimedOut = timedOut,
+            ClosingTimedOut = closingTimedOut,
+            ClosingLimit = closingAllowance ?? TimeSpan.Zero,
             ExitCode = exitCode,
             FatalError = fatal,
             StderrTail = tail,
         };
     }
-
-    private static TimeSpan Longer(TimeSpan a, TimeSpan? b) => b is { } other && other > a ? other : a;
 
     /// <summary>Parses a stdout line; logs lines that are not protocol messages.</summary>
     private RunnerMessage? Handle(string line)

@@ -30,6 +30,8 @@ const MIN_VITEST_MAJOR = 4;
 // (teardownTimeout, default 10 s), plus a margin for closing the pool and servers.
 const DEFAULT_TEARDOWN_TIMEOUT_MS = 10000;
 const CLOSE_MARGIN_MS = 5000;
+// The longest delay setTimeout accepts; a longer one fires after 1 ms.
+const MAX_TIMER_MS = 2147483647;
 // A finished test's result is held this long for console output that arrives late,
 // then sent even if its file has not finished (a later test may hang).
 const RESULT_HOLD_MS = 1000;
@@ -251,8 +253,10 @@ async function createVitestInstance(vitestNode, request, reporter) {
  */
 async function closeVitest(vitest, workFailed) {
     if (!vitest) return;
-    const teardownTimeout = Number(vitest.config?.teardownTimeout) > 0 ? Number(vitest.config.teardownTimeout) : DEFAULT_TEARDOWN_TIMEOUT_MS;
-    const deadline = teardownTimeout + CLOSE_MARGIN_MS;
+    const configured = Number(vitest.config?.teardownTimeout);
+    const teardownTimeout = configured > 0 ? configured : DEFAULT_TEARDOWN_TIMEOUT_MS;
+    // The same bounded value for the timer and the announcement (also for Infinity).
+    const deadline = Math.min(teardownTimeout + CLOSE_MARGIN_MS, MAX_TIMER_MS);
     send({ type: 'closing', timeoutMs: deadline });
 
     const logged = [];

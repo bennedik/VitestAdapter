@@ -223,6 +223,19 @@ public sealed class FixtureTests
     }
 
     [TestMethod]
+    public void AnUnboundedTeardownTimeoutStillWaitsForClose()
+    {
+        var unbounded = Fixture.CreateSource(Fixture.Root, config: "vitest.infinite-teardown.config.js");
+        var handle = new RecordingHandle();
+
+        new VitestExecutor().RunTests([Discovered(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Relocated(unbounded)], null, handle);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Outcome);
+        Assert.IsFalse(handle.Messages.Any(m => m.Message.Contains("did not finish closing", StringComparison.Ordinal)),
+            "An overflowing timer fires after 1 ms and abandons close at once.");
+    }
+
+    [TestMethod]
     public void AProjectWithoutTestsPasses()
     {
         var empty = Fixture.CreateSource(Fixture.Root, config: "vitest.empty.config.js");

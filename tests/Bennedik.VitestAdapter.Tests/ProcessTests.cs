@@ -306,6 +306,8 @@ public sealed class ProcessTests
     [Timeout(30_000, CooperativeCancellation = true)]
     public void ClosingThatNeverEndsIsStoppedAndFailsTheRun()
     {
+        // A synchronous teardown blocks the runner's own deadline timer. The host enforces
+        // the announced deadline, even with VitestTimeout = 0 (never).
         var script = FakeRunner.Write("""
             send({ type: 'result', test: test('test/a.test.js > one', ['one']), outcome: 'passed', durationMs: 1, errors: [], output: [] });
             send({ type: 'closing', timeoutMs: 500 });
@@ -314,11 +316,13 @@ public sealed class ProcessTests
         var handle = new RecordingHandle();
         var watch = Stopwatch.StartNew();
 
-        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 1, exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 0, exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
 
         Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
-        Assert.AreEqual(TestOutcome.Failed, handle.Result(TestCaseFactory.RunErrorsFqn).Outcome);
-        Assert.IsTrue(handle.Messages.Any(m => m.Message.Contains("did not finish closing", StringComparison.Ordinal)));
+        var run = handle.Result(TestCaseFactory.RunErrorsFqn);
+        Assert.AreEqual(TestOutcome.Failed, run.Outcome);
+        StringAssert.Contains(run.ErrorMessage, "did not finish closing");
+        Assert.IsFalse(run.ErrorMessage!.Contains("VitestTimeout", StringComparison.Ordinal), "The tests finished; the result must name the closing phase.");
         Assert.IsLessThan(15, watch.Elapsed.TotalSeconds);
     }
 }
