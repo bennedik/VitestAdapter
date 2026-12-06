@@ -223,8 +223,8 @@ without a discovery pass and creates TestCases from the result messages. With a
   fail with a clear message naming the installed version. On 4.0, selecting one of
   several tests with the same name runs all of them (only the selected result is
   reported).
-- Node.js in a version the installed Vitest supports (Vitest 4: 20 or later; Vitest 5:
-  22.12 or later).
+- Node.js in a version the installed Vitest release supports (`engines.node` in its
+  `package.json`).
 - Test project: any .NET 8+ target framework with `Microsoft.NET.Test.Sdk`
   (VSTest). Visual Studio 18 (2022 should work too).
 

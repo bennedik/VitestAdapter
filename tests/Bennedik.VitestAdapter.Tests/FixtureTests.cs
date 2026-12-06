@@ -297,7 +297,7 @@ public sealed class FixtureTests
             return;
         }
 
-        CollectionAssert.AreEqual(new[] { second.FullyQualifiedName }, TestsTheRunnerRan(second), "The other tests named 'same title' must not run.");
+        CollectionAssert.AreEqual(new[] { Ran(second) }, TestsTheRunnerRan(second), "The other tests named 'same title' must not run.");
     }
 
     [TestMethod]
@@ -305,7 +305,7 @@ public sealed class FixtureTests
     {
         var passes = Discovered(Fixture.Fqn(Basic, "basics", "passes"));
 
-        CollectionAssert.AreEqual(new[] { passes.FullyQualifiedName }, TestsTheRunnerRan(passes));
+        CollectionAssert.AreEqual(new[] { Ran(passes) }, TestsTheRunnerRan(passes));
     }
 
     [TestMethod]
@@ -315,11 +315,17 @@ public sealed class FixtureTests
         var first = Discovered(Fixture.Fqn(Basic, "names", "has > an arrow"));
         var second = Discovered(Fixture.Fqn(Basic, "names > has", "an arrow") + " [2]");
 
-        CollectionAssert.AreEqual(new[] { first.FullyQualifiedName }, TestsTheRunnerRan(first));
-        CollectionAssert.AreEqual(new[] { second.FullyQualifiedName }, TestsTheRunnerRan(second));
+        CollectionAssert.AreEqual(new[] { Ran(first) }, TestsTheRunnerRan(first));
+        CollectionAssert.AreEqual(new[] { Ran(second) }, TestsTheRunnerRan(second));
     }
 
-    /// <summary>The FQNs of the results the runner sent for a run of the given tests.</summary>
+    /// <summary>The result the runner sends for a selected test whose body ran and passed.</summary>
+    private static string Ran(TestCase test) => $"{test.FullyQualifiedName}: passed";
+
+    /// <summary>
+    /// The results the runner sent for a run of the given tests, as "fqn: outcome": a
+    /// selected test that Vitest skipped (a wrong filter) still sends a skipped result.
+    /// </summary>
     private static List<string> TestsTheRunnerRan(params TestCase[] selected)
     {
         var settings = AdapterSettings.TryLoad(source)!;
@@ -328,7 +334,7 @@ public sealed class FixtureTests
 
         new NodeRunner(settings, new RecordingHandle()).Run(request, messages.Add, CancellationToken.None);
 
-        return messages.Where(m => m.Type == "result").Select(m => m.Test!.Fqn).ToList();
+        return messages.Where(m => m.Type == "result").Select(m => $"{m.Test!.Fqn}: {m.Outcome}").ToList();
     }
 
     [TestMethod]
