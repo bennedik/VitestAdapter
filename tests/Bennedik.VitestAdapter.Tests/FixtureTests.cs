@@ -20,6 +20,8 @@ public sealed class FixtureTests
     private static RecordingHandle runAll = new();
     private static string source = "";
 
+    public TestContext TestContext { get; set; } = null!;
+
     [ClassInitialize]
     public static void DiscoverAndRunAll(TestContext context)
     {
@@ -231,7 +233,11 @@ public sealed class FixtureTests
         var handle = new RecordingHandle();
         var watch = Stopwatch.StartNew();
 
-        new VitestExecutor().RunTests([Discovered(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Relocated(blocking)], null, handle);
+        // If the closing deadline ever breaks, the test timeout must still stop the run.
+        var executor = new VitestExecutor();
+        using var cancel = TestContext.CancellationToken.Register(executor.Cancel);
+
+        executor.RunTests([Discovered(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Relocated(blocking)], null, handle);
 
         Assert.AreEqual(TestOutcome.Passed, handle.Result(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Outcome);
         var run = handle.Result(TestCaseFactory.RunErrorsFqn);
