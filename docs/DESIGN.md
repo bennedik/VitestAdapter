@@ -1,0 +1,162 @@
+# Design: a VSTest adapter for Vitest
+
+Status: implemented in the first version, except where a section says "later".
+
+## Goal
+
+Run the Vitest tests of a JavaScript/TypeScript project from Visual Studio's Test
+Explorer and from `dotnet test`, with one result per Vitest test, correct names,
+per-test output, and the speed of `npx vitest run`.
+
+## What goes wrong with Visual Studio's built-in Vitest support
+
+Visual Studio 18 ships Vitest support for `.esproj` projects
+(`Common7\IDE\Extensions\Microsoft\JavaScript\TestFrameworks\`). On a project with
+117 files and 5,880 tests it shows these faults:
+
+| Fault | Cause in the built-in scripts | What this adapter does instead |
+|---|---|---|
+| Nested `describe` blocks are flattened or shown as tests | `find_tests` walks only file → top-level suite → its direct tasks | Walks the whole Vitest task tree, any depth |
+| Tests with the same name are merged (5,872 of 5,881 listed) | Results are matched by searching `"<suite> <test>"` | Each test gets a unique, deterministic fully qualified name (FQN); duplicates get a ` [2]`, ` [3]` suffix |
+| Names containing `"` never match | The C# side strips `"` | Names are passed as JSON and never rewritten |
+| Every result carries all output of the whole run | stdout/stderr are hooked globally and never cleared | Vitest's `onUserConsoleLog` gives the `taskId` of every console call; output is attached to that test only |
+| 7 minutes instead of 22 s | One Node process and one `startVitest` per test file | One Node process and one Vitest run for all selected tests |
+| The run stops before the last file and never finishes | Results go through stdout together with everything else, and the process exits without waiting for stdout to drain | Protocol lines are marked and flushed before exit; the C# side has timeouts and always reports every requested test |
+
+## Architecture
+
+```
+Visual Studio / dotnet test
+        │  VSTest (testhost of the tiny .NET test project)
+        ▼
+Bennedik.VitestAdapter.TestAdapter.dll   (C#, ITestDiscoverer + ITestExecutor)
+        │  starts:  node runner.mjs   (request as JSON on stdin)
+        │  reads:   stdout lines "@@vitest-adapter@@ {json}"
+        ▼
+runner.mjs  ──imports──▶  <project>/node_modules/vitest/node   (the project's own Vitest)
+```
+
+### Opting in: the marker file
+
+The user creates a tiny .NET test project, references the NuGet package and
+`Microsoft.NET.Test.Sdk`, and sets one property:
+
+```xml
+<VitestRoot>..\CanvasChessboard</VitestRoot>
+```
+
+The package's MSBuild targets write `<TargetName>.vitest.json` next to the built
+dll, with the absolute root and optional settings (`VitestConfig`, `VitestNodePath`,
+`VitestTimeout`). The discoverer and executor handle a `.dll` source only if that
+marker exists; every other test dll is ignored. No marker, no Node process.
+
+The package also adds the project's test files (`**/*.test.*`, `**/*.spec.*`, without
+`node_modules`) as compile inputs and Visual Studio up-to-date-check inputs, so a
+changed test file makes the next build rewrite the dll, and Visual Studio then runs
+discovery again. Set `VitestTrackTestFiles=false` to turn this off.
+
+### The Node runner
+
+`runner.mjs` ships inside the adapter dll as an embedded resource and is written to a
+per-version folder under the temp directory when needed. It:
+
+1. Resolves `vitest/node` from the project root (`createRequire(<root>/package.json)`),
+   so the project's own Vitest version is used. Minimum: Vitest 4.0 (needs the
+   reporter API with `onTestCaseResult` and `TestSpecification`).
+2. Creates Vitest with `watch: false`, `includeTaskLocation: true`, coverage off,
+   `passWithNoTests`, and only its own reporter. Vitest's own log output is sent to
+   stderr, so stdout carries only protocol lines.
+3. **discover**: `vitest.collect()` (imports the test files in collect-only mode,
+   does not run tests). Emits one `test` message per test.
+4. **run**: either all tests (`vitest.start()`), or `globTestSpecifications()`
+   restricted to the requested files; for a file where only some tests are
+   requested, the specification gets a `testNamePattern` that matches exactly the
+   requested full names. One `runTestSpecifications` call for everything.
+5. Streams `start` messages (`onTestCaseReady`) and `result` messages. Results are
+   held until the file ends (`onTestModuleEnd`), because console output is delivered
+   asynchronously and must be attached to the right result.
+6. Ends with an `end` message, closes Vitest (bounded wait), waits until stdout is
+   flushed, then exits.
+
+### Test identity
+
+For each test file, in collection order:
+
+```
+FQN = <file relative to root, forward slashes> > <describe> > … > <test title>
+```
+
+If that string was already used in the file, ` [2]`, ` [3]`, … is appended until it
+is unique. The FQN is computed in one place (the runner) for discovery and for runs,
+over the full task tree of the file (tests filtered out of a run stay in the tree as
+skipped), so both sides always compute the same names. It does not contain line
+numbers, so editing other code in the file does not change a test's identity, and
+Test Explorer keeps its history. Separators inside titles (`>`, `::`, quotes) cannot
+cause collisions because uniqueness is enforced by the suffix, not by the format.
+
+TestCase fields:
+
+| Field | Value |
+|---|---|
+| `FullyQualifiedName` | the FQN above |
+| `DisplayName` | the test title (as Vitest formats it, e.g. for `it.each`) |
+| `CodeFilePath`, `LineNumber` | from Vitest's task location (navigation) |
+| `TestCase.Hierarchy` | `[null, <relative file>, <describe path joined by " > ">, <title>]`; tests outside a `describe` use the file name as the class level |
+| Traits | `Tag` for each Vitest 4.1 tag |
+| `Vitest.Names` (custom) | describe path and title, used to build the name filter |
+
+### Selecting tests for a run
+
+`RunTests(IEnumerable<TestCase>)` groups the selected tests by file. The runner
+builds, per file, `^(?:<name 1>|<name 2>|…)$` from the escaped full names (Vitest
+matches `testNamePattern` against `"<describe> <title>"` joined by spaces). The
+pattern may select a few extra tests (identical names, or names that join to the same
+string); their results are ignored because results are mapped back by FQN, and only
+requested FQNs are recorded.
+
+`RunTests(IEnumerable<string> sources)` (`dotnet test`, "run all") runs everything
+without a discovery pass and creates TestCases from the result messages. With a
+`--filter`, it discovers first, applies the filter, and runs the matches.
+
+### Reporting
+
+- `RecordStart` when the runner reports `start`; `RecordResult` with outcome,
+  duration, error message (including Vitest's diff), stack trace, and the test's own
+  stdout/stderr as `StandardOutCategory` / `StandardErrorCategory` messages.
+- Stack frames from Vitest's source-mapped `stacks` are written as
+  `at <function> in <file>:line <n>`, the form Test Explorer turns into links.
+- A failing `beforeAll` / suite error: tests of that suite that did not run are
+  reported as failed with the suite's error.
+- A file that cannot be loaded (syntax error, import error) becomes a synthetic test
+  `<file> > (file failed to load)` in discovery and in runs, so it is visible and
+  fails `dotnet test`.
+- Vitest's unhandled errors become a failed synthetic test `(unhandled errors)`.
+
+### Never hang
+
+- Cancellation (`Cancel()`): the Node process tree is killed.
+- After the runner's `end` message the process gets 10 s to exit, then it is killed.
+- Inactivity timeout: if no protocol message arrives for `VitestTimeout` seconds
+  (default 300), the run is stopped. This catches a test stuck in a synchronous loop,
+  which Vitest's own `testTimeout` cannot interrupt. `0` disables it.
+- Every requested test that has no result when the process is gone is reported:
+  - **Failed** with "Vitest did not report a result (process exited / timed out)"
+    when the run broke off, so CI cannot pass silently;
+  - **NotFound** when the run completed normally but the test does not exist any
+    more (renamed or deleted since discovery).
+
+## Supported versions
+
+- Vitest 4.0 or later (developed against 4.1). Older versions fail with a clear
+  message naming the installed version.
+- Node.js 20 or later (whatever the installed Vitest requires).
+- Test project: any .NET 8+ target framework with `Microsoft.NET.Test.Sdk`
+  (VSTest). Visual Studio 18 (2022 should work too).
+
+## Later
+
+- Debugging (attach Visual Studio's JavaScript debugger to Node).
+- Vitest projects/workspaces (`test.projects`): the FQN would gain a project prefix.
+- Browser mode, typecheck mode.
+- Jest/Jasmine.
+- Microsoft.Testing.Platform (MTP) runner mode, in addition to VSTest.

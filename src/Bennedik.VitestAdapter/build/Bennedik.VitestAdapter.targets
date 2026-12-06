@@ -1,0 +1,56 @@
+<Project>
+  <!--
+    Bennedik.VitestAdapter
+
+    Properties of the test project:
+      VitestRoot            Required. The JavaScript project folder (with package.json), relative to this project.
+      VitestConfig          Optional. Vitest config file, relative to VitestRoot.
+      VitestNodePath        Optional. Path of node(.exe); default: node from PATH.
+      VitestTimeout         Optional. Seconds without any message from Vitest before a run is stopped (default 300, 0 = never).
+      VitestTrackTestFiles  Optional. true (default): a changed test file rebuilds this project, so Test Explorer discovers again.
+
+    Item VitestTestFile: the files that trigger a rebuild (default: **/*.test.* and **/*.spec.* under VitestRoot, without node_modules).
+  -->
+
+  <PropertyGroup>
+    <VitestTrackTestFiles Condition="'$(VitestTrackTestFiles)' == ''">true</VitestTrackTestFiles>
+    <VitestTimeout Condition="'$(VitestTimeout)' == ''">300</VitestTimeout>
+    <_VitestRootFull Condition="'$(VitestRoot)' != ''">$([MSBuild]::EnsureTrailingSlash($([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(VitestRoot)'))))))</_VitestRootFull>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_VitestRootFull)' != '' and '$(VitestTrackTestFiles)' == 'true' and '@(VitestTestFile)' == ''">
+    <VitestTestFile Include="$(_VitestRootFull)**\*.test.*;$(_VitestRootFull)**\*.spec.*"
+                    Exclude="$(_VitestRootFull)**\node_modules\**;$(_VitestRootFull)**\bin\**;$(_VitestRootFull)**\obj\**" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(VitestTrackTestFiles)' == 'true'">
+    <!-- A changed test file recompiles the (empty) test dll; Visual Studio then runs discovery again. -->
+    <CustomAdditionalCompileInputs Include="@(VitestTestFile)" />
+    <UpToDateCheckInput Include="@(VitestTestFile)" Set="Vitest" />
+  </ItemGroup>
+
+  <Target Name="_VitestCheckSettings" BeforeTargets="CoreCompile">
+    <Warning Condition="'$(VitestRoot)' == ''"
+             Code="VITEST001"
+             Text="Bennedik.VitestAdapter: set &lt;VitestRoot&gt; to the JavaScript project folder (with package.json). Without it no Vitest tests are discovered." />
+    <Warning Condition="'$(_VitestRootFull)' != '' and !Exists('$(_VitestRootFull)package.json')"
+             Code="VITEST002"
+             Text="Bennedik.VitestAdapter: VitestRoot '$(_VitestRootFull)' has no package.json." />
+  </Target>
+
+  <!-- The marker file next to the test dll: the adapter only handles test dlls that have one. -->
+  <Target Name="_VitestWriteSettings" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(_VitestRootFull)' != ''">
+    <PropertyGroup>
+      <_VitestSettingsFile>$(TargetDir)$(TargetName).vitest.json</_VitestSettingsFile>
+      <!-- Forward slashes need no escaping in JSON and work on Windows too. -->
+      <_VitestJsonRoot>$(_VitestRootFull.Replace('\', '/'))</_VitestJsonRoot>
+      <_VitestJsonConfig>$(VitestConfig.Replace('\', '/'))</_VitestJsonConfig>
+      <_VitestJsonNode>$(VitestNodePath.Replace('\', '/'))</_VitestJsonNode>
+      <_VitestSettingsJson>{ "root": "$(_VitestJsonRoot)", "config": "$(_VitestJsonConfig)", "nodePath": "$(_VitestJsonNode)", "timeoutSeconds": "$(VitestTimeout)" }</_VitestSettingsJson>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_VitestSettingsFile)" Lines="$([MSBuild]::Escape('$(_VitestSettingsJson)'))" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_VitestSettingsFile)" />
+    </ItemGroup>
+  </Target>
+</Project>

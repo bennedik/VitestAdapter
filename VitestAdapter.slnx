@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Bennedik.VitestAdapter/Bennedik.VitestAdapter.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Bennedik.VitestAdapter.Tests/Bennedik.VitestAdapter.Tests.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path=".github/workflows/ci.yml" />
+    <File Path="docs/DESIGN.md" />
+    <File Path="README.md" />
+  </Folder>
+</Solution>

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The whole "test project": it only points VSTest at a Vitest project. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <VitestRoot>..\..\tests\fixtures\sample</VitestRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
+    <PackageReference Include="Bennedik.VitestAdapter" Version="0.1.0" />
+  </ItemGroup>
+
+</Project>

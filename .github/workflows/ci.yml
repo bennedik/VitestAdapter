@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # The adapter is developed and tested on Windows (Visual Studio is its main host).
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the fixture's Vitest
+        working-directory: tests/fixtures/sample
+        run: npm ci
+
+      - name: Build
+        run: dotnet build VitestAdapter.slnx -c Release
+
+      - name: Test
+        run: dotnet test tests/Bennedik.VitestAdapter.Tests -c Release --no-build --logger trx --results-directory artifacts/test-results
+
+      - name: Pack
+        run: dotnet pack src/Bennedik.VitestAdapter -c Release --no-build
+
+      - name: End-to-end check of the package
+        shell: pwsh
+        run: ./eng/Test-Sample.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: artifacts/test-results
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: artifacts/packages/*.nupkg

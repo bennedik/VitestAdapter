@@ -1,0 +1,9 @@
+<Project>
+  <!-- Bennedik.VitestAdapter: copy the adapter next to the test dll, where VSTest looks for *.TestAdapter.dll. -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)Bennedik.VitestAdapter.TestAdapter.dll"
+          Link="Bennedik.VitestAdapter.TestAdapter.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          Visible="false" />
+  </ItemGroup>
+</Project>

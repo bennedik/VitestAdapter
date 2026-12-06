@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The lowest .NET a test project can use. Loads in any later testhost. -->
+    <TargetFramework>net8.0</TargetFramework>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <!-- VSTest loads adapters from files named *.TestAdapter.dll next to the test dll. -->
+    <AssemblyName>Bennedik.VitestAdapter.TestAdapter</AssemblyName>
+    <RootNamespace>Bennedik.VitestAdapter</RootNamespace>
+
+    <PackageId>Bennedik.VitestAdapter</PackageId>
+    <Title>Vitest adapter for VSTest</Title>
+    <Description>Runs Vitest tests in Visual Studio Test Explorer and with dotnet test. Community project; not affiliated with Microsoft or the Vitest team.</Description>
+    <PackageTags>vitest;vstest;test-adapter;test-explorer;javascript;typescript</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <!-- The adapter is not a compile reference: it lives in build/ and is copied to the output. -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <PackageOutputPath>$(ArtifactsRoot)packages</PackageOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Provided by the test platform at run time; compile against an old version for wide compatibility. -->
+    <PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="17.13.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The Node side ships inside the dll, so it always matches the adapter version. -->
+    <EmbeddedResource Include="runner\runner.mjs" LogicalName="Bennedik.VitestAdapter.runner.mjs" />
+    <None Include="build\Bennedik.VitestAdapter.props" Pack="true" PackagePath="build\net8.0\" />
+    <None Include="build\Bennedik.VitestAdapter.targets" Pack="true" PackagePath="build\net8.0\" />
+    <None Include="$(TargetPath)" Pack="true" PackagePath="build\net8.0\" Visible="false" />
+    <!-- Restricts the package to net8.0+ projects without adding a compile reference. -->
+    <None Include="build\_._" Pack="true" PackagePath="lib\net8.0\" Visible="false" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
+    <InternalsVisibleTo Include="Bennedik.VitestAdapter.Tests" />
+  </ItemGroup>
+
+</Project>

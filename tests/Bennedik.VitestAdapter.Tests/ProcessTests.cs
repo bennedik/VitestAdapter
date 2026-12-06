@@ -1,0 +1,135 @@
+using System.Diagnostics;
+using Microsoft.VisualStudio.TestPlatform.ObjectModel;
+using TestResult = Microsoft.VisualStudio.TestPlatform.ObjectModel.TestResult;
+
+namespace Bennedik.VitestAdapter.Tests;
+
+/// <summary>
+/// The runner process misbehaves (simulated with small scripts): the adapter must still
+/// report every requested test and return.
+/// </summary>
+[TestClass]
+public sealed class ProcessTests
+{
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void AProcessThatNeverExitsAfterTheLastResultIsStopped()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'start', test: test('test/a.test.js > one', ['one']) });
+            send({ type: 'result', test: test('test/a.test.js > one', ['one']), outcome: 'passed', durationMs: 3, errors: [], output: [] });
+            send({ type: 'end', reason: 'passed' });
+            setInterval(() => {}, 1000);
+            """);
+        var handle = new RecordingHandle();
+        var watch = Stopwatch.StartNew();
+
+        new RunSession("x.dll", FakeRunner.Settings(exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
+        Assert.IsLessThan(15, watch.Elapsed.TotalSeconds);
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void TestsWithoutResultFailWhenTheProcessDies()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'start', test: test('test/a.test.js > one', ['one']) });
+            send({ type: 'result', test: test('test/a.test.js > one', ['one']), outcome: 'passed', durationMs: 3, errors: [], output: [] });
+            send({ type: 'start', test: test('test/a.test.js > two', ['two']) });
+            process.stderr.write('worker crashed\n');
+            setTimeout(() => process.exit(3), 100);
+            """);
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", FakeRunner.Settings(), handle,
+            [FakeRunner.TestCase("test/a.test.js > one", "one"), FakeRunner.TestCase("test/a.test.js > two", "two")], script).Run(CancellationToken.None);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
+        var two = handle.Result("test/a.test.js > two");
+        Assert.AreEqual(TestOutcome.Failed, two.Outcome);
+        StringAssert.Contains(two.ErrorMessage, "exit code 3");
+        StringAssert.Contains(two.ErrorMessage, "worker crashed");
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void ABrokenRunAllFailsVisibly()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'fatal', error: { message: 'Vitest is not installed in C:/project' } });
+            setTimeout(() => process.exit(1), 50);
+            """);
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", FakeRunner.Settings(), handle, requested: null, script).Run(CancellationToken.None);
+
+        var result = handle.Result(TestCaseFactory.RunErrorsFqn);
+        Assert.AreEqual(TestOutcome.Failed, result.Outcome);
+        StringAssert.Contains(result.ErrorMessage, "Vitest is not installed");
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void SilenceLongerThanTheTimeoutStopsTheRun()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'start', test: test('test/a.test.js > stuck', ['stuck']) });
+            for (;;) { }
+            """);
+        var handle = new RecordingHandle();
+        var watch = Stopwatch.StartNew();
+
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 2), handle, [FakeRunner.TestCase("test/a.test.js > stuck", "stuck")], script).Run(CancellationToken.None);
+
+        var result = handle.Result("test/a.test.js > stuck");
+        Assert.AreEqual(TestOutcome.Failed, result.Outcome);
+        StringAssert.Contains(result.ErrorMessage, "VitestTimeout");
+        Assert.IsLessThan(15, watch.Elapsed.TotalSeconds);
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void CancellationKillsTheProcessAndReportsNothingMore()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'start', test: test('test/a.test.js > stuck', ['stuck']) });
+            setInterval(() => {}, 1000);
+            """);
+        var handle = new RecordingHandle();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var watch = Stopwatch.StartNew();
+
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 0), handle, [FakeRunner.TestCase("test/a.test.js > stuck", "stuck")], script).Run(cancellation.Token);
+
+        Assert.IsEmpty(handle.Results);
+        Assert.IsLessThan(10, watch.Elapsed.TotalSeconds);
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void ATestMissingFromACompleteRunIsNotFound()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'end', reason: 'passed' });
+            """);
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > renamed", "renamed")], script).Run(CancellationToken.None);
+
+        Assert.AreEqual(TestOutcome.NotFound, handle.Result("test/a.test.js > renamed").Outcome);
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void MissingNodeIsReportedNotThrown()
+    {
+        var settings = FakeRunner.Settings() with { NodePath = Path.Combine(Path.GetTempPath(), "no-such-node.exe") };
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", settings, handle, requested: null, FakeRunner.Write("")).Run(CancellationToken.None);
+
+        StringAssert.Contains(handle.Result(TestCaseFactory.RunErrorsFqn).ErrorMessage, "VitestNodePath");
+    }
+}
