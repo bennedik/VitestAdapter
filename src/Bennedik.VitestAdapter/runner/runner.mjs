@@ -322,7 +322,9 @@ async function discover(vitestNode, request) {
     let failed = true;
     try {
         const filters = request.files ? request.files.map((f) => f.file) : [];
-        const result = await vitest.collect(filters);
+        // Vitest 5 parses the files statically by default: loops, test.each and files
+        // that fail to load would not show as they run. Vitest 4 ignores the option.
+        const result = await vitest.collect(filters, { staticParse: false });
         for (const module of result.testModules) {
             const fqns = computeFqns(module);
             for (const test of module.children.allTests()) {
@@ -524,6 +526,11 @@ function lacksSpecFilters(version) {
     return major === 4 && minor === 0;
 }
 
+/** True for Vitest 5+, whose specifications select tests by their exact full names. */
+function hasTestNames(version) {
+    return Number.parseInt(version, 10) >= 5;
+}
+
 function namePattern(names) {
     return new RegExp(`^(?:${names.map((n) => escapeRegExp(n.join(' '))).join('|')})$`);
 }
@@ -557,8 +564,11 @@ async function run(vitestNode, request, version) {
                 found.add(key);
                 if (entry.names && entry.names.length > 0) {
                     const pattern = namePattern(entry.names);
-                    spec.testNamePattern = pattern;
-                    // Vitest 4.1+ runs a test only if it matches both the pattern and the
+                    // Vitest 5 matches a pattern against "suite > test", 4.x against
+                    // "suite test"; 5 also takes the exact full names.
+                    if (hasTestNames(version)) spec.testNames = entry.names.map((n) => n.join(' > '));
+                    else spec.testNamePattern = pattern;
+                    // Vitest 4.1+ runs a test only if it matches both the names and the
                     // ids. 4.0 ignores both here (see below).
                     const ids = entry.ids && entry.ids.length > 0 ? new Set(entry.ids) : null;
                     if (ids) spec.testIds = [...ids];

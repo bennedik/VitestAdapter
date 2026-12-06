@@ -23,8 +23,8 @@ runs all 5,880 tests in about 25 s, against 22 s for `npx vitest run`. See
 
 ## Requirements
 
-- Vitest **4.0 or later**, installed in the JavaScript project (`npm install -D vitest`).
-  4.1 or later is recommended: on 4.0, running one of several tests with the same name
+- Vitest **4.0 or later** (checked up to 5.1.2), installed in the JavaScript project
+  (`npm install -D vitest`). 4.1 or later is recommended: on 4.0, running one of several tests with the same name
   runs all of them.
 - Node.js 20 or later on `PATH` (or set `VitestNodePath`).
 - A .NET SDK (8 or later) to build the small test project below.

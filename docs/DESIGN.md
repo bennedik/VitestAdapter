@@ -65,19 +65,23 @@ per-version folder under the temp directory when needed. It:
 1. Resolves `vitest/node` from the project root (`createRequire(<root>/package.json)`),
    so the project's own Vitest version is used. Minimum: Vitest 4.0 (needs the
    reporter API with `onTestCaseResult` and `TestSpecification`). Version
-   differences are handled in the runner: `standalone()` (4.1) or `init()` (4.0), and
-   per-file filters (4.1) or one run per selected file with a global name pattern
-   (4.0). With no test files, `start()` throws after ending the run even with
+   differences are handled in the runner: `standalone()` (4.1+) or `init()` (4.0),
+   per-file filters (4.1+) or one run per selected file with a global name pattern
+   (4.0), and exact `testNames` (5) instead of a name pattern. With no test files, `start()` throws after ending the run even with
    `passWithNoTests`; the runner ignores exactly that error.
 2. Creates Vitest with `watch: false`, `includeTaskLocation: true`, coverage off,
    `passWithNoTests`, and only its own reporter. Vitest's own log output is sent to
    stderr, so stdout carries only protocol lines.
-3. **discover**: `vitest.collect()` (imports the test files in collect-only mode,
-   does not run tests). Emits one `test` message per test.
+3. **discover**: `vitest.collect(filters, { staticParse: false })` (imports the test
+   files in collect-only mode, does not run tests). Vitest 5 would otherwise parse the
+   files statically: tests created in loops or with `test.each` would keep their
+   template names, and a file that fails to load would still list its tests. Vitest 4
+   ignores the option. Emits one `test` message per test.
 4. **run**: either all tests (`vitest.start()`), or `globTestSpecifications()`
    restricted to the requested files; for a file where only some tests are
    requested, the specification gets a `testNamePattern` that matches exactly the
-   requested full names (and `testIds`, see below). One `runTestSpecifications`
+   requested full names, on Vitest 5 the full names themselves as `testNames` (and
+   `testIds`, see below). One `runTestSpecifications`
    call for everything.
 5. Streams `start` messages (`onTestCaseReady`) and `result` messages. A result is
    held for up to 1 s, or until its file ends (`onTestModuleEnd`), because console
@@ -122,7 +126,9 @@ TestCase fields:
 
 `RunTests(IEnumerable<TestCase>)` groups the selected tests by file. The runner
 builds, per file, `^(?:<name 1>|<name 2>|…)$` from the escaped full names (Vitest
-matches `testNamePattern` against `"<describe> <title>"` joined by spaces). Names
+matches `testNamePattern` against `"<describe> <title>"` joined by spaces). Vitest 5
+matches the pattern against the names joined by `" > "` instead, and also takes exact
+full names (`testNames`); there the runner sends those, joined the same way. Names
 that are unique in the file select exactly one test, and keep working when other code
 in the file changes.
 
@@ -212,7 +218,7 @@ without a discovery pass and creates TestCases from the result messages. With a
 
 ## Supported versions
 
-- Vitest 4.0 or later (developed against 4.1, checked with 4.0.0). Older versions
+- Vitest 4.0 or later (developed against 4.1, checked with 4.0.0, 4.1.12 and 5.1.2). Older versions
   fail with a clear message naming the installed version. On 4.0, selecting one of
   several tests with the same name runs all of them (only the selected result is
   reported).

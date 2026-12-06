@@ -285,6 +285,16 @@ public sealed class FixtureTests
     {
         var second = Discovered(Fixture.Fqn(Basic, "names", "same title") + " [2]");
         var settings = AdapterSettings.TryLoad(source)!;
+        if (Fixture.VitestVersion.StartsWith("4.0.", StringComparison.Ordinal))
+        {
+            // Vitest 4.0 cannot select by id, so all three run (documented); only the
+            // selected one is recorded.
+            var handle = new RecordingHandle();
+            new RunSession(source, settings, handle, [second], null).Run(CancellationToken.None);
+            CollectionAssert.AreEqual(new[] { second.FullyQualifiedName }, handle.Results.Select(r => r.TestCase.FullyQualifiedName).ToList());
+            return;
+        }
+
         var request = new RunSession(source, settings, new RecordingHandle(), [second], null).BuildRequest();
         var messages = new List<RunnerMessage>();
 
