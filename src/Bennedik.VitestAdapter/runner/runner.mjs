@@ -26,7 +26,10 @@ import { pathToFileURL } from 'node:url';
 const MARKER = '@@vitest-adapter@@ ';
 const PROTOCOL_VERSION = 1;
 const MIN_VITEST_MAJOR = 4;
-const CLOSE_TIMEOUT_MS = 5000;
+// Closing Vitest runs the global teardown. Wait as long as Vitest's own CLI would
+// (teardownTimeout, default 10 s), plus a margin for closing the pool and servers.
+const DEFAULT_TEARDOWN_TIMEOUT_MS = 10000;
+const CLOSE_MARGIN_MS = 5000;
 // A finished test's result is held this long for console output that arrives late,
 // then sent even if its file has not finished (a later test may hang).
 const RESULT_HOLD_MS = 1000;
@@ -233,13 +236,25 @@ async function createVitestInstance(vitestNode, request, reporter) {
 }
 
 /**
- * Closes Vitest (bounded wait), which runs the global teardown. Vitest 4.0 rejects when
- * the teardown throws (and its CLI fails the run): that error is thrown here, unless
- * the work already failed. Vitest 4.1 only logs such errors ("error during close") and
- * its CLI still passes: they become warnings.
+ * Closes Vitest, which runs the global teardown, and reports how that went, as Vitest's
+ * own CLI does:
+ * - Vitest 4.0 rejects close() when the teardown throws, and its CLI fails the run:
+ *   the rejection is thrown here (whatever its reason, even none), unless the work
+ *   already failed.
+ * - Vitest 4.1 only logs such errors ("error during close") and its CLI passes: they
+ *   become warnings.
+ * - Closing is given teardownTimeout (Vitest's setting for how long to wait for close,
+ *   default 10 s) plus a margin. If it takes longer, the request ends with a warning;
+ *   any error the teardown would still raise is not seen. (Vitest's CLI waits for the
+ *   teardown however long it takes.)
+ * The C# side is told the deadline first ("closing"), so it waits that long.
  */
 async function closeVitest(vitest, workFailed) {
     if (!vitest) return;
+    const teardownTimeout = Number(vitest.config?.teardownTimeout) > 0 ? Number(vitest.config.teardownTimeout) : DEFAULT_TEARDOWN_TIMEOUT_MS;
+    const deadline = teardownTimeout + CLOSE_MARGIN_MS;
+    send({ type: 'closing', timeoutMs: deadline });
+
     const logged = [];
     const logger = vitest.logger;
     const originalError = logger?.error;
@@ -253,20 +268,31 @@ async function closeVitest(vitest, workFailed) {
     let outcome;
     try {
         outcome = await Promise.race([
-            vitest.close().then(() => ({}), (error) => ({ error })),
-            new Promise((resolve) => { timer = setTimeout(() => resolve({}), CLOSE_TIMEOUT_MS); }),
+            vitest.close().then(() => ({ status: 'closed' }), (reason) => ({ status: 'rejected', reason })),
+            new Promise((resolve) => { timer = setTimeout(() => resolve({ status: 'timedOut' }), deadline); }),
         ]);
     } finally {
         clearTimeout(timer);
         if (typeof originalError === 'function') logger.error = originalError;
     }
     for (const error of logged) {
-        send({ type: 'log', level: 'warning', message: `Vitest reported an error while closing (e.g. in a global teardown) and does not fail the run for it: ${error?.stack ?? error?.message ?? error}` });
+        send({ type: 'log', level: 'warning', message: `Vitest reported an error while closing (e.g. in a global teardown) and does not fail the run for it: ${describeError(error)}` });
     }
-    if (outcome.error) {
-        if (!workFailed) throw outcome.error;
-        send({ type: 'log', level: 'warning', message: `Vitest also failed to close: ${outcome.error?.stack ?? outcome.error?.message ?? outcome.error}` });
+    if (outcome.status === 'timedOut') {
+        send({ type: 'log', level: 'warning', message: `Vitest did not finish closing within ${deadline / 1000} s (teardownTimeout ${teardownTimeout / 1000} s + ${CLOSE_MARGIN_MS / 1000} s); the global teardown may not have completed, and an error it raises later is not reported. Raise teardownTimeout in the Vitest config if it needs longer.` });
+    } else if (outcome.status === 'rejected') {
+        const error = outcome.reason instanceof Error
+            ? outcome.reason
+            : new Error(`Vitest failed to close (the global teardown may have failed); it rejected with ${describeError(outcome.reason)}.`);
+        if (!workFailed) throw error;
+        send({ type: 'log', level: 'warning', message: `Vitest also failed to close: ${describeError(error)}` });
     }
+}
+
+function describeError(error) {
+    if (error === undefined) return 'no reason (undefined)';
+    if (error === null) return 'null';
+    return error.stack ?? error.message ?? String(error);
 }
 
 /** A key for comparing file paths: case-insensitive only where the file system is (Windows). */
@@ -300,8 +326,8 @@ async function discover(vitestNode, request) {
         for (const error of result.unhandledErrors ?? []) {
             send({ type: 'log', level: 'error', message: `Vitest error during discovery: ${error?.stack ?? error?.message ?? error}` });
         }
-        send({ type: 'end', reason: 'passed' });
         failed = false;
+        return 'passed';
     } finally {
         await closeVitest(vitest, failed);
     }
@@ -318,7 +344,6 @@ class AdapterReporter {
         this.reported = new Set();       // testId
         this.selections = new Map();     // normalized moduleId -> { pattern, ids } (partial runs)
         this.shownErrors = new Set();    // id of a module/suite whose errors a test result carried
-        this.ended = false;
         this.timer = setInterval(() => this.sendHeld(Date.now() - RESULT_HOLD_MS), 250);
         this.timer.unref();
     }
@@ -470,15 +495,8 @@ class AdapterReporter {
         if (unhandledErrors && unhandledErrors.length > 0) {
             send({ type: 'unhandledErrors', errors: unhandledErrors.map(serializeError) });
         }
+        // Several Vitest runs in one request (Vitest 4.0): keep the worst reason.
         this.reason = this.reason === 'failed' ? 'failed' : reason;
-        // With several Vitest runs in one request (Vitest 4.0), run() ends the request.
-        if (!this.deferEnd) this.end();
-    }
-
-    end() {
-        clearInterval(this.timer);
-        this.ended = true;
-        send({ type: 'end', reason: this.reason ?? 'passed' });
     }
 }
 
@@ -559,18 +577,15 @@ async function run(vitestNode, request, version) {
                     const groups = specs.filter((s) => patterns.has(s)).map((s) => ({ specs: [s], pattern: patterns.get(s) }));
                     const whole = specs.filter((s) => !patterns.has(s));
                     if (whole.length > 0) groups.push({ specs: whole, pattern: undefined });
-                    reporter.deferEnd = true;
                     for (const group of groups) {
                         vitest.setGlobalTestNamePattern(group.pattern ?? '');
                         await vitest.runTestSpecifications(group.specs, false);
                     }
-                    reporter.deferEnd = false;
-                    reporter.end();
                 }
             }
         }
-        if (!reporter.ended) reporter.end();
         failed = false;
+        return reporter.reason ?? 'passed';
     } finally {
         clearInterval(reporter.timer);
         await closeVitest(vitest, failed);
@@ -590,13 +605,17 @@ async function main() {
     const request = JSON.parse(await readStdin());
     const { module: vitestNode, version } = await loadVitest(request.root);
     send({ type: 'hello', protocol: PROTOCOL_VERSION, vitestVersion: version, nodeVersion: process.version });
+    let reason;
     if (request.mode === 'discover') {
-        await discover(vitestNode, request);
+        reason = await discover(vitestNode, request);
     } else if (request.mode === 'run') {
-        await run(vitestNode, request, version);
+        reason = await run(vitestNode, request, version);
     } else {
         throw new Error(`Unknown mode "${request.mode}"`);
     }
+    // Only after Vitest has closed: an error from the global teardown still fails the
+    // request (as "fatal" instead of "end").
+    send({ type: 'end', reason });
 }
 
 main().then(

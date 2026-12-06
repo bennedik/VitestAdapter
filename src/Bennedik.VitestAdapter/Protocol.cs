@@ -43,6 +43,9 @@ internal sealed class RunnerMessage
     public string? Level { get; set; }
     public string? Message { get; set; }
     public string? Reason { get; set; }
+
+    /// <summary>"closing": how long the runner waits for Vitest to close (global teardown).</summary>
+    public double TimeoutMs { get; set; }
     public string? VitestVersion { get; set; }
     public string? NodeVersion { get; set; }
 }

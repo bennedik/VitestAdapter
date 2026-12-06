@@ -147,6 +147,10 @@ internal sealed class NodeRunner
         var timeout = settings.TimeoutSeconds > 0 ? TimeSpan.FromSeconds(settings.TimeoutSeconds) : Timeout.InfiniteTimeSpan;
         var lineTaken = false;
 
+        // While Vitest closes (global teardown) the runner may be silent for as long as it
+        // announced; the inactivity timeout must not stop it before that.
+        TimeSpan? closingAllowance = null;
+
         while (true)
         {
             if (lines.TryTake(out var line, 100))
@@ -160,6 +164,9 @@ internal sealed class NodeRunner
                         case "end":
                             ended = true;
                             sinceEnd ??= Stopwatch.StartNew();
+                            break;
+                        case "closing":
+                            closingAllowance = TimeSpan.FromMilliseconds(Math.Max(0, message.TimeoutMs)) + settings.ExitGracePeriod;
                             break;
                         case "fatal":
                             fatal = message.Error?.Message ?? "unknown error";
@@ -210,10 +217,12 @@ internal sealed class NodeRunner
                 Kill(process);
                 sinceExitOrKill = Stopwatch.StartNew();
             }
-            else if (!ended && timeout != Timeout.InfiniteTimeSpan && lastActivity.Elapsed > timeout)
+            else if (!ended && timeout != Timeout.InfiniteTimeSpan && lastActivity.Elapsed > Longer(timeout, closingAllowance))
             {
                 timedOut = true;
-                logger.SendMessage(TestMessageLevel.Error, $"[Vitest] No message from Vitest for {settings.TimeoutSeconds} s; stopping the run. Set <VitestTimeout> (seconds, 0 = never) to change this.");
+                logger.SendMessage(TestMessageLevel.Error, closingAllowance is null
+                    ? $"[Vitest] No message from Vitest for {settings.TimeoutSeconds} s; stopping the run. Set <VitestTimeout> (seconds, 0 = never) to change this."
+                    : $"[Vitest] Vitest did not finish closing (global teardown) within {Longer(timeout, closingAllowance).TotalSeconds:0} s; stopping it.");
                 Kill(process);
                 sinceExitOrKill = Stopwatch.StartNew();
             }
@@ -240,6 +249,8 @@ internal sealed class NodeRunner
             StderrTail = tail,
         };
     }
+
+    private static TimeSpan Longer(TimeSpan a, TimeSpan? b) => b is { } other && other > a ? other : a;
 
     /// <summary>Parses a stdout line; logs lines that are not protocol messages.</summary>
     private RunnerMessage? Handle(string line)

@@ -207,6 +207,22 @@ public sealed class FixtureTests
     }
 
     [TestMethod]
+    [Timeout(60_000, CooperativeCancellation = true)]
+    public void ATeardownLongerThanTeardownTimeoutEndsTheRunWithAWarning()
+    {
+        var slow = Fixture.CreateSource(Fixture.Root, config: "vitest.slow-teardown.config.js");
+        var handle = new RecordingHandle();
+        var watch = Stopwatch.StartNew();
+
+        new VitestExecutor().RunTests([Discovered(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Relocated(slow)], null, handle);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Outcome);
+        Assert.IsFalse(handle.Results.Any(r => r.TestCase.FullyQualifiedName == TestCaseFactory.RunErrorsFqn));
+        Assert.IsTrue(handle.Messages.Any(m => m.Level == TestMessageLevel.Warning && m.Message.Contains("did not finish closing", StringComparison.Ordinal)));
+        Assert.IsLessThan(30, watch.Elapsed.TotalSeconds, "teardownTimeout (0.5 s) + 5 s, not the 60 s teardown.");
+    }
+
+    [TestMethod]
     public void AProjectWithoutTestsPasses()
     {
         var empty = Fixture.CreateSource(Fixture.Root, config: "vitest.empty.config.js");

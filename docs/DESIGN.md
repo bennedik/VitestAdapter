@@ -85,9 +85,10 @@ per-version folder under the temp directory when needed. It:
    is not held until the file ends: if a later test of the file hangs and the run is
    stopped, the results that were already known must not be lost. Console output that
    arrives after its test's result is logged separately.
-6. Ends with an `end` message, closes Vitest (bounded wait; this runs the global
-   teardown), waits until stdout is flushed, then exits. An error from closing is sent
-   as `fatal` after `end` (see Reporting).
+6. Closes Vitest, which runs the global teardown. It first sends `closing` with its
+   deadline: Vitest's `teardownTimeout` (default 10 s) plus 5 s. Only then does it send
+   `end`, so an error from the teardown can still fail the request (`fatal` instead of
+   `end`). Then it waits until stdout is flushed and exits.
 
 ### Test identity
 
@@ -173,8 +174,11 @@ without a discovery pass and creates TestCases from the result messages. With a
   errors of all Vitest runs of one request (Vitest 4.0 may need several) are collected
   and recorded as one result, together with the reason when the run broke off.
 - A global teardown that throws is reported as Vitest itself does: Vitest 4.0 rejects
-  `close()` and its CLI fails, so the adapter fails the run (`(Vitest errors)`);
-  Vitest 4.1 only logs it and passes, so the adapter logs a warning.
+  `close()` and its CLI fails, so the adapter fails the run (`(Vitest errors)`), also
+  when the rejection carries no error (`throw null`); Vitest 4.1 only logs it and
+  passes, so the adapter logs a warning. A teardown still running at the deadline ends
+  the request with a warning (raise `teardownTimeout` if it needs longer); Vitest's CLI
+  would wait for it.
 
 ### Never hang
 
@@ -182,6 +186,8 @@ without a discovery pass and creates TestCases from the result messages. With a
   deadlines below are checked on every loop pass, also while the process keeps
   writing ordinary output.
 - After the runner's `end` message the process gets 10 s to exit, then it is killed.
+- While Vitest closes, the inactivity timeout is extended to the announced close
+  deadline plus those 10 s, so a slow global teardown is not cut off early.
 - Inactivity timeout: if no protocol message arrives for `VitestTimeout` seconds
   (default 300), the run is stopped. This catches a test stuck in a synchronous loop,
   which Vitest's own `testTimeout` cannot interrupt. `0` disables it.

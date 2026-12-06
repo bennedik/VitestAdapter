@@ -283,4 +283,42 @@ public sealed class ProcessTests
         StringAssert.Contains(run.ErrorMessage, "second rejection");
         StringAssert.Contains(run.ErrorStackTrace, "at later in");
     }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void ClosingMayTakeAsLongAsTheRunnerAnnounced()
+    {
+        // The global teardown is slower than VitestTimeout, but within the announced deadline.
+        var script = FakeRunner.Write("""
+            send({ type: 'result', test: test('test/a.test.js > one', ['one']), outcome: 'passed', durationMs: 1, errors: [], output: [] });
+            send({ type: 'closing', timeoutMs: 4000 });
+            setTimeout(() => { send({ type: 'end', reason: 'passed' }); process.exit(0); }, 2500);
+            """);
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 1, exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
+        Assert.IsFalse(handle.Results.Any(r => r.TestCase.FullyQualifiedName == TestCaseFactory.RunErrorsFqn), "The run must not be stopped while Vitest closes.");
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void ClosingThatNeverEndsIsStoppedAndFailsTheRun()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'result', test: test('test/a.test.js > one', ['one']), outcome: 'passed', durationMs: 1, errors: [], output: [] });
+            send({ type: 'closing', timeoutMs: 500 });
+            for (;;) { }
+            """);
+        var handle = new RecordingHandle();
+        var watch = Stopwatch.StartNew();
+
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 1, exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
+        Assert.AreEqual(TestOutcome.Failed, handle.Result(TestCaseFactory.RunErrorsFqn).Outcome);
+        Assert.IsTrue(handle.Messages.Any(m => m.Message.Contains("did not finish closing", StringComparison.Ordinal)));
+        Assert.IsLessThan(15, watch.Elapsed.TotalSeconds);
+    }
 }
