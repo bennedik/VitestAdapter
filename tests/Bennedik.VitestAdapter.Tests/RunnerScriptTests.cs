@@ -66,7 +66,14 @@ public sealed class RunnerScriptTests
         var stdout = process.StandardOutput.ReadToEndAsync();
         process.StandardInput.Write(Protocol.Serialize(new RunnerRequest { Mode = "discover", Root = Path.Combine(directory, "project") }));
         process.StandardInput.Close();
-        process.WaitForExit(20_000);
+        // The runner's own deadline cannot fire while a teardown blocks it; stop Node here
+        // before reading its output, which would otherwise wait for the pipes forever.
+        if (!process.WaitForExit(20_000))
+        {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit();
+            Assert.Fail($"The runner did not exit within 20 s.{Environment.NewLine}stdout: {stdout.Result}{Environment.NewLine}stderr: {stderr.Result}");
+        }
 
         StringAssert.Contains(stderr.Result, "close started; closing written: true");
         StringAssert.Contains(stdout.Result, "\"type\":\"end\"");

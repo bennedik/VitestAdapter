@@ -11,6 +11,10 @@ namespace Bennedik.VitestAdapter.Tests;
 [TestClass]
 public sealed class ProcessTests
 {
+    // Each test returns only through a deadline of the host; if one regresses, MSTest's
+    // timeout cancels the run instead of leaving the test hanging.
+    public TestContext TestContext { get; set; } = null!;
+
     [TestMethod]
     [Timeout(30_000, CooperativeCancellation = true)]
     public void AProcessThatNeverExitsAfterTheLastResultIsStopped()
@@ -24,7 +28,7 @@ public sealed class ProcessTests
         var handle = new RecordingHandle();
         var watch = Stopwatch.StartNew();
 
-        new RunSession("x.dll", FakeRunner.Settings(exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(TestContext.CancellationToken);
 
         Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
         Assert.IsLessThan(15, watch.Elapsed.TotalSeconds);
@@ -44,7 +48,7 @@ public sealed class ProcessTests
         var handle = new RecordingHandle();
 
         new RunSession("x.dll", FakeRunner.Settings(), handle,
-            [FakeRunner.TestCase("test/a.test.js > one", "one"), FakeRunner.TestCase("test/a.test.js > two", "two")], script).Run(CancellationToken.None);
+            [FakeRunner.TestCase("test/a.test.js > one", "one"), FakeRunner.TestCase("test/a.test.js > two", "two")], script).Run(TestContext.CancellationToken);
 
         Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
         var two = handle.Result("test/a.test.js > two");
@@ -63,7 +67,7 @@ public sealed class ProcessTests
             """);
         var handle = new RecordingHandle();
 
-        new RunSession("x.dll", FakeRunner.Settings(), handle, requested: null, script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(), handle, requested: null, script).Run(TestContext.CancellationToken);
 
         var result = handle.Result(TestCaseFactory.RunErrorsFqn);
         Assert.AreEqual(TestOutcome.Failed, result.Outcome);
@@ -81,7 +85,7 @@ public sealed class ProcessTests
         var handle = new RecordingHandle();
         var watch = Stopwatch.StartNew();
 
-        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 2), handle, [FakeRunner.TestCase("test/a.test.js > stuck", "stuck")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 2), handle, [FakeRunner.TestCase("test/a.test.js > stuck", "stuck")], script).Run(TestContext.CancellationToken);
 
         var result = handle.Result("test/a.test.js > stuck");
         Assert.AreEqual(TestOutcome.Failed, result.Outcome);
@@ -116,7 +120,7 @@ public sealed class ProcessTests
             """);
         var handle = new RecordingHandle();
 
-        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > renamed", "renamed")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > renamed", "renamed")], script).Run(TestContext.CancellationToken);
 
         Assert.AreEqual(TestOutcome.NotFound, handle.Result("test/a.test.js > renamed").Outcome);
     }
@@ -128,7 +132,7 @@ public sealed class ProcessTests
         var settings = FakeRunner.Settings() with { NodePath = Path.Combine(Path.GetTempPath(), "no-such-node.exe") };
         var handle = new RecordingHandle();
 
-        new RunSession("x.dll", settings, handle, requested: null, FakeRunner.Write("")).Run(CancellationToken.None);
+        new RunSession("x.dll", settings, handle, requested: null, FakeRunner.Write("")).Run(TestContext.CancellationToken);
 
         StringAssert.Contains(handle.Result(TestCaseFactory.RunErrorsFqn).ErrorMessage, "VitestNodePath");
     }
@@ -145,7 +149,7 @@ public sealed class ProcessTests
             """);
         var handle = new RecordingHandle();
 
-        new RunSession("x.dll", FakeRunner.Settings(), handle, requested: null, script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(), handle, requested: null, script).Run(TestContext.CancellationToken);
 
         var result = handle.Result(TestCaseFactory.RunErrorsFqn);
         Assert.AreEqual(TestOutcome.Failed, result.Outcome);
@@ -163,7 +167,7 @@ public sealed class ProcessTests
             """);
         var handle = new RecordingHandle();
 
-        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(TestContext.CancellationToken);
 
         var result = handle.Result("test/a.test.js > one");
         Assert.AreEqual(TestOutcome.Failed, result.Outcome, "Not NotFound: the run failed.");
@@ -181,7 +185,7 @@ public sealed class ProcessTests
         var handle = new RecordingHandle();
         var watch = Stopwatch.StartNew();
 
-        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 2), handle, [FakeRunner.TestCase("test/a.test.js > stuck", "stuck")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 2), handle, [FakeRunner.TestCase("test/a.test.js > stuck", "stuck")], script).Run(TestContext.CancellationToken);
 
         StringAssert.Contains(handle.Result("test/a.test.js > stuck").ErrorMessage, "VitestTimeout");
         Assert.IsLessThan(15, watch.Elapsed.TotalSeconds);
@@ -216,7 +220,7 @@ public sealed class ProcessTests
             """);
         var handle = new RecordingHandle();
 
-        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > s > one", "s", "one")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > s > one", "s", "one")], script).Run(TestContext.CancellationToken);
 
         Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > s > one").Outcome);
         var error = handle.Result("test/a.test.js > s > (suite error)");
@@ -236,7 +240,7 @@ public sealed class ProcessTests
             """);
         var handle = new RecordingHandle();
 
-        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(TestContext.CancellationToken);
 
         Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
         var run = handle.Result(TestCaseFactory.RunErrorsFqn);
@@ -256,7 +260,7 @@ public sealed class ProcessTests
         var handle = new RecordingHandle { RecordDelay = TimeSpan.FromMilliseconds(400) };
         var requested = Enumerable.Range(1, 8).Select(i => FakeRunner.TestCase($"test/a.test.js > t{i}", $"t{i}")).ToList();
 
-        new RunSession("x.dll", FakeRunner.Settings(openPipeSeconds: 1), handle, requested, script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(openPipeSeconds: 1), handle, requested, script).Run(TestContext.CancellationToken);
 
         Assert.HasCount(8, handle.Results);
         Assert.IsTrue(handle.Results.All(r => r.Outcome == TestOutcome.Passed), string.Join(Environment.NewLine, handle.Results.Select(r => r.ErrorMessage)));
@@ -275,7 +279,7 @@ public sealed class ProcessTests
             """);
         var handle = new RecordingHandle();
 
-        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(TestContext.CancellationToken);
 
         var run = handle.Result(TestCaseFactory.RunErrorsFqn);
         Assert.AreEqual(TestOutcome.Failed, run.Outcome);
@@ -296,7 +300,7 @@ public sealed class ProcessTests
             """);
         var handle = new RecordingHandle();
 
-        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 1, exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 1, exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(TestContext.CancellationToken);
 
         Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
         Assert.IsFalse(handle.Results.Any(r => r.TestCase.FullyQualifiedName == TestCaseFactory.RunErrorsFqn), "The run must not be stopped while Vitest closes.");
@@ -316,7 +320,7 @@ public sealed class ProcessTests
         var handle = new RecordingHandle();
         var watch = Stopwatch.StartNew();
 
-        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 0, exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 0, exitGraceSeconds: 1), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(TestContext.CancellationToken);
 
         Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > one").Outcome);
         var run = handle.Result(TestCaseFactory.RunErrorsFqn);
