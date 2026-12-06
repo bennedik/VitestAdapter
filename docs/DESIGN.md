@@ -188,9 +188,10 @@ without a discovery pass and creates TestCases from the result messages. With a
 - After the runner's `end` message the process gets 10 s to exit, then it is killed.
 - While Vitest closes, the inactivity timeout is replaced by the announced close
   deadline plus those 10 s, enforced by the adapter itself (a synchronous teardown
-  blocks the runner's own timer), also with `VitestTimeout` 0. A process stopped
-  there fails the run with a result that says the tests had finished and closing did
-  not. The deadline is capped at the longest delay a Node timer accepts (about 24.8
+  blocks the runner's own timer), also with `VitestTimeout` 0. The runner waits until
+  `closing` is written before it closes Vitest (pipe writes are asynchronous on Linux
+  and macOS). A process stopped there fails the run with a result that names the
+  closing phase (global teardown). The deadline is capped at the longest delay a Node timer accepts (about 24.8
   days), so a huge or infinite `teardownTimeout` cannot overflow it.
 - Inactivity timeout: if no protocol message arrives for `VitestTimeout` seconds
   (default 300), the run is stopped. This catches a test stuck in a synchronous loop,

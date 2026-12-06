@@ -14,7 +14,7 @@ internal sealed record RunnerOutcome
     public bool Cancelled { get; init; }
     public bool TimedOut { get; init; }
 
-    /// <summary>All tests had finished, but Vitest did not close (global teardown) within the announced deadline.</summary>
+    /// <summary>Vitest did not finish closing (global teardown) within the announced deadline.</summary>
     public bool ClosingTimedOut { get; init; }
     public TimeSpan ClosingLimit { get; init; }
     public int? ExitCode { get; init; }
@@ -29,7 +29,7 @@ internal sealed record RunnerOutcome
     public string Describe(int timeoutSeconds)
     {
         if (Cancelled) return "The test run was cancelled.";
-        if (ClosingTimedOut) return $"All tests had finished, but Vitest did not finish closing (global teardown) within {ClosingLimit.TotalSeconds:0} s, so it was stopped. Raise teardownTimeout in the Vitest config if the teardown needs longer.";
+        if (ClosingTimedOut) return $"Vitest did not finish closing (global teardown) within {ClosingLimit.TotalSeconds:0} s, so it was stopped. Raise teardownTimeout in the Vitest config if the teardown needs longer.";
         if (TimedOut) return $"Vitest sent nothing for {timeoutSeconds} s (VitestTimeout), so the run was stopped. A test may be stuck in a synchronous loop.";
         if (FatalError is not null) return "Vitest failed: " + FatalError;
         if (!Ended) return $"Vitest exited (exit code {ExitCode?.ToString() ?? "unknown"}) before it finished." + (StderrTail.Length > 0 ? Environment.NewLine + StderrTail : "");

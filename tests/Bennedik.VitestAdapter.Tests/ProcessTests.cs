@@ -322,7 +322,7 @@ public sealed class ProcessTests
         var run = handle.Result(TestCaseFactory.RunErrorsFqn);
         Assert.AreEqual(TestOutcome.Failed, run.Outcome);
         StringAssert.Contains(run.ErrorMessage, "did not finish closing");
-        Assert.IsFalse(run.ErrorMessage!.Contains("VitestTimeout", StringComparison.Ordinal), "The tests finished; the result must name the closing phase.");
+        Assert.IsFalse(run.ErrorMessage!.Contains("VitestTimeout", StringComparison.Ordinal), "The result must name the closing phase, not a stuck test.");
         Assert.IsLessThan(15, watch.Elapsed.TotalSeconds);
     }
 }

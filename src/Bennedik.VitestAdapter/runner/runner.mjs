@@ -258,6 +258,10 @@ async function closeVitest(vitest, workFailed) {
     // The same bounded value for the timer and the announcement (also for Infinity).
     const deadline = Math.min(teardownTimeout + CLOSE_MARGIN_MS, MAX_TIMER_MS);
     send({ type: 'closing', timeoutMs: deadline });
+    // Writes to a pipe are asynchronous on Linux and macOS: a synchronous teardown could
+    // block the event loop while "closing" is still buffered, and the host would never
+    // start enforcing the deadline.
+    await flushed();
 
     const logged = [];
     const logger = vitest.logger;

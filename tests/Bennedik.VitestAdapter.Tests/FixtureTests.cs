@@ -223,6 +223,24 @@ public sealed class FixtureTests
     }
 
     [TestMethod]
+    [Timeout(90_000, CooperativeCancellation = true)]
+    public void ATeardownThatBlocksForeverIsStoppedEvenWithoutATimeout()
+    {
+        // VitestTimeout 0 (never): only the announced closing deadline can end this run.
+        var blocking = Fixture.CreateSource(Fixture.Root, timeoutSeconds: 0, config: "vitest.blocking-teardown.config.js");
+        var handle = new RecordingHandle();
+        var watch = Stopwatch.StartNew();
+
+        new VitestExecutor().RunTests([Discovered(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Relocated(blocking)], null, handle);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result(Fixture.Fqn("test/nested/typed.test.ts", "typescript", "greets")).Outcome);
+        var run = handle.Result(TestCaseFactory.RunErrorsFqn);
+        Assert.AreEqual(TestOutcome.Failed, run.Outcome);
+        StringAssert.Contains(run.ErrorMessage, "did not finish closing");
+        Assert.IsLessThan(45, watch.Elapsed.TotalSeconds, "teardownTimeout 0.5 s + 5 s + 10 s exit grace.");
+    }
+
+    [TestMethod]
     public void AnUnboundedTeardownTimeoutStillWaitsForClose()
     {
         var unbounded = Fixture.CreateSource(Fixture.Root, config: "vitest.infinite-teardown.config.js");
