@@ -47,6 +47,12 @@ describe('names', () => {
     });
 });
 
+// Another suite and title, but Vitest 5 names it "names > has > an arrow" like the
+// test above: selecting one must not run the other.
+describe('names > has', () => {
+    it('an arrow', () => {});
+});
+
 describe('level 1', () => {
     describe('level 2', () => {
         describe('level 3', () => {

@@ -87,6 +87,14 @@ function serializeError(error) {
 // Test identity
 
 /** Names from the outermost describe to the test title. */
+/** How Vitest joins suite and test names when it matches testNamePattern; set in main(). */
+let nameSeparator = ' ';
+
+/** The full name of a test as Vitest's name filter sees it: "a b" (4.x), "a > b" (5+). */
+function fullName(names) {
+    return names.join(nameSeparator);
+}
+
 function namePath(test) {
     const names = [test.name];
     for (let p = test.parent; p && p.type === 'suite'; p = p.parent) {
@@ -117,10 +125,10 @@ function computeFqns(module) {
     // the file cannot be selected by name alone.
     const countByName = new Map();
     for (const test of tests) {
-        const name = namePath(test).join(' ');
+        const name = fullName(namePath(test));
         countByName.set(name, (countByName.get(name) ?? 0) + 1);
     }
-    byId.ambiguous = new Set(tests.filter((t) => countByName.get(namePath(t).join(' ')) > 1).map((t) => t.id));
+    byId.ambiguous = new Set(tests.filter((t) => countByName.get(fullName(namePath(t))) > 1).map((t) => t.id));
 
     // Every suite and the file get a name for a synthetic "(suite error)" test, whether
     // or not they fail, so the name of one does not depend on which others fail. They
@@ -411,7 +419,7 @@ class AdapterReporter {
         const selection = this.selections.get(normalizePath(test.module.moduleId));
         if (!selection) return true;
         if (selection.ids && !selection.ids.has(test.id)) return false;
-        return selection.pattern.test(namePath(test).join(' '));
+        return selection.pattern.test(fullName(namePath(test)));
     }
 
     report(test) {
@@ -526,13 +534,8 @@ function lacksSpecFilters(version) {
     return major === 4 && minor === 0;
 }
 
-/** True for Vitest 5+, whose specifications select tests by their exact full names. */
-function hasTestNames(version) {
-    return Number.parseInt(version, 10) >= 5;
-}
-
 function namePattern(names) {
-    return new RegExp(`^(?:${names.map((n) => escapeRegExp(n.join(' '))).join('|')})$`);
+    return new RegExp(`^(?:${names.map((n) => escapeRegExp(fullName(n))).join('|')})$`);
 }
 
 async function run(vitestNode, request, version) {
@@ -564,11 +567,8 @@ async function run(vitestNode, request, version) {
                 found.add(key);
                 if (entry.names && entry.names.length > 0) {
                     const pattern = namePattern(entry.names);
-                    // Vitest 5 matches a pattern against "suite > test", 4.x against
-                    // "suite test"; 5 also takes the exact full names.
-                    if (hasTestNames(version)) spec.testNames = entry.names.map((n) => n.join(' > '));
-                    else spec.testNamePattern = pattern;
-                    // Vitest 4.1+ runs a test only if it matches both the names and the
+                    spec.testNamePattern = pattern;
+                    // Vitest 4.1+ runs a test only if it matches both the pattern and the
                     // ids. 4.0 ignores both here (see below).
                     const ids = entry.ids && entry.ids.length > 0 ? new Set(entry.ids) : null;
                     if (ids) spec.testIds = [...ids];
@@ -622,6 +622,7 @@ async function readStdin() {
 async function main() {
     const request = JSON.parse(await readStdin());
     const { module: vitestNode, version } = await loadVitest(request.root);
+    if (Number.parseInt(version, 10) >= 5) nameSeparator = ' > ';
     send({ type: 'hello', protocol: PROTOCOL_VERSION, vitestVersion: version, nodeVersion: process.version });
     let reason;
     if (request.mode === 'discover') {

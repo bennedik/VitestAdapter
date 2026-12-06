@@ -67,8 +67,9 @@ per-version folder under the temp directory when needed. It:
    reporter API with `onTestCaseResult` and `TestSpecification`). Version
    differences are handled in the runner: `standalone()` (4.1+) or `init()` (4.0),
    per-file filters (4.1+) or one run per selected file with a global name pattern
-   (4.0), and exact `testNames` (5) instead of a name pattern. With no test files, `start()` throws after ending the run even with
-   `passWithNoTests`; the runner ignores exactly that error.
+   (4.0), and how a full name is joined for the name filter (see below). With no
+   test files, `start()` throws after ending the run even with `passWithNoTests`; the
+   runner ignores exactly that error.
 2. Creates Vitest with `watch: false`, `includeTaskLocation: true`, coverage off,
    `passWithNoTests`, and only its own reporter. Vitest's own log output is sent to
    stderr, so stdout carries only protocol lines.
@@ -80,9 +81,8 @@ per-version folder under the temp directory when needed. It:
 4. **run**: either all tests (`vitest.start()`), or `globTestSpecifications()`
    restricted to the requested files; for a file where only some tests are
    requested, the specification gets a `testNamePattern` that matches exactly the
-   requested full names, on Vitest 5 the full names themselves as `testNames` (and
-   `testIds`, see below). One `runTestSpecifications`
-   call for everything.
+   requested full names (and `testIds`, see below). One `runTestSpecifications` call
+   for everything.
 5. Streams `start` messages (`onTestCaseReady`) and `result` messages. A result is
    held for up to 1 s, or until its file ends (`onTestModuleEnd`), because console
    output is delivered asynchronously and must be attached to the right result. It
@@ -126,9 +126,10 @@ TestCase fields:
 
 `RunTests(IEnumerable<TestCase>)` groups the selected tests by file. The runner
 builds, per file, `^(?:<name 1>|<name 2>|…)$` from the escaped full names (Vitest
-matches `testNamePattern` against `"<describe> <title>"` joined by spaces). Vitest 5
-matches the pattern against the names joined by `" > "` instead, and also takes exact
-full names (`testNames`); there the runner sends those, joined the same way. Names
+matches `testNamePattern` against the full name: describe path and title joined by
+spaces on Vitest 4, by `" > "` on Vitest 5). The runner joins names the same way
+wherever it compares them: in the pattern, when it checks which tests share a full
+name, and when it decides whether a skipped result was requested. Names
 that are unique in the file select exactly one test, and keep working when other code
 in the file changes.
 
@@ -222,7 +223,8 @@ without a discovery pass and creates TestCases from the result messages. With a
   fail with a clear message naming the installed version. On 4.0, selecting one of
   several tests with the same name runs all of them (only the selected result is
   reported).
-- Node.js 20 or later (whatever the installed Vitest requires).
+- Node.js in a version the installed Vitest supports (Vitest 4: 20 or later; Vitest 5:
+  22.12 or later).
 - Test project: any .NET 8+ target framework with `Microsoft.NET.Test.Sdk`
   (VSTest). Visual Studio 18 (2022 should work too).
 

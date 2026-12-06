@@ -46,10 +46,10 @@ public sealed class FixtureTests
     [TestMethod]
     public void DiscoversEveryTestOnceWithUniqueNames()
     {
-        // 178 Vitest tests + 1 synthetic test for the file that fails to load.
-        Assert.HasCount(179, discovered);
-        Assert.HasCount(179, discovered.Select(t => t.FullyQualifiedName).Distinct().ToList());
-        Assert.HasCount(179, discovered.Select(t => t.Id).Distinct().ToList());
+        // 179 Vitest tests + 1 synthetic test for the file that fails to load.
+        Assert.HasCount(180, discovered);
+        Assert.HasCount(180, discovered.Select(t => t.FullyQualifiedName).Distinct().ToList());
+        Assert.HasCount(180, discovered.Select(t => t.Id).Distinct().ToList());
     }
 
     [TestMethod]
@@ -127,7 +127,7 @@ public sealed class FixtureTests
         var outcomes = runAll.Results.GroupBy(r => r.Outcome).ToDictionary(g => g.Key, g => g.Count());
         Assert.AreEqual(9, outcomes[TestOutcome.Failed]);
         Assert.AreEqual(4, outcomes[TestOutcome.Skipped]);
-        Assert.AreEqual(168, outcomes[TestOutcome.Passed]);
+        Assert.AreEqual(169, outcomes[TestOutcome.Passed]);
     }
 
     [TestMethod]
@@ -292,18 +292,43 @@ public sealed class FixtureTests
             var handle = new RecordingHandle();
             new RunSession(source, settings, handle, [second], null).Run(CancellationToken.None);
             CollectionAssert.AreEqual(new[] { second.FullyQualifiedName }, handle.Results.Select(r => r.TestCase.FullyQualifiedName).ToList());
+            var result = handle.Result(second.FullyQualifiedName);
+            Assert.AreEqual(TestOutcome.Passed, result.Outcome, result.ErrorMessage);
             return;
         }
 
-        var request = new RunSession(source, settings, new RecordingHandle(), [second], null).BuildRequest();
+        CollectionAssert.AreEqual(new[] { second.FullyQualifiedName }, TestsTheRunnerRan(second), "The other tests named 'same title' must not run.");
+    }
+
+    [TestMethod]
+    public void ASelectedTestRunsWithoutTheRestOfItsFile()
+    {
+        var passes = Discovered(Fixture.Fqn(Basic, "basics", "passes"));
+
+        CollectionAssert.AreEqual(new[] { passes.FullyQualifiedName }, TestsTheRunnerRan(passes));
+    }
+
+    [TestMethod]
+    public void TestsWhoseNamesJoinToTheSameNameAreSelectedApart()
+    {
+        // "names" > "has > an arrow" and "names > has" > "an arrow": one full name on Vitest 5.
+        var first = Discovered(Fixture.Fqn(Basic, "names", "has > an arrow"));
+        var second = Discovered(Fixture.Fqn(Basic, "names > has", "an arrow") + " [2]");
+
+        CollectionAssert.AreEqual(new[] { first.FullyQualifiedName }, TestsTheRunnerRan(first));
+        CollectionAssert.AreEqual(new[] { second.FullyQualifiedName }, TestsTheRunnerRan(second));
+    }
+
+    /// <summary>The FQNs of the results the runner sent for a run of the given tests.</summary>
+    private static List<string> TestsTheRunnerRan(params TestCase[] selected)
+    {
+        var settings = AdapterSettings.TryLoad(source)!;
+        var request = new RunSession(source, settings, new RecordingHandle(), [.. selected], null).BuildRequest();
         var messages = new List<RunnerMessage>();
 
         new NodeRunner(settings, new RecordingHandle()).Run(request, messages.Add, CancellationToken.None);
 
-        CollectionAssert.AreEqual(
-            new[] { second.FullyQualifiedName },
-            messages.Where(m => m.Type == "result").Select(m => m.Test!.Fqn).ToList(),
-            "The other tests named 'same title' must not run.");
+        return messages.Where(m => m.Type == "result").Select(m => m.Test!.Fqn).ToList();
     }
 
     [TestMethod]
