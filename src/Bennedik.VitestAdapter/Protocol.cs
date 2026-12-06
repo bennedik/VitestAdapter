@@ -21,6 +21,12 @@ internal sealed class FileRequest
 
     /// <summary>Name paths (describes + title) of the tests to run; null = the whole file.</summary>
     public List<string[]>? Names { get; init; }
+
+    /// <summary>
+    /// Vitest task ids of the selected tests, sent when a selected test's name is not
+    /// unique in its file; Vitest then runs only tests that match a name and an id.
+    /// </summary>
+    public List<string>? Ids { get; init; }
 }
 
 internal sealed class RunnerMessage
@@ -45,6 +51,9 @@ internal sealed class TestInfo
 {
     public string Fqn { get; set; } = "";
     public string? Id { get; set; }
+
+    /// <summary>Another test of the file has the same full name.</summary>
+    public bool Ambiguous { get; set; }
     public string File { get; set; } = "";
     public string RelativeFile { get; set; } = "";
     public string[] Names { get; set; } = [];

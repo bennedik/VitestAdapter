@@ -20,15 +20,27 @@ internal static class VitestProperties
     /// <summary>Marks synthetic tests (a file that failed to load, unhandled errors).</summary>
     public static readonly TestProperty Kind = TestProperty.Register(
         "Vitest.Kind", "Vitest kind", typeof(string), TestPropertyAttributes.Hidden, typeof(TestCase));
+
+    /// <summary>Vitest's task id (as of discovery), to select one of several tests with the same name.</summary>
+    public static readonly TestProperty Id = TestProperty.Register(
+        "Vitest.Id", "Vitest id", typeof(string), TestPropertyAttributes.Hidden, typeof(TestCase));
+
+    /// <summary>True when another test of the same file has the same full name.</summary>
+    public static readonly TestProperty Ambiguous = TestProperty.Register(
+        "Vitest.Ambiguous", "Vitest ambiguous name", typeof(bool), TestPropertyAttributes.Hidden, typeof(TestCase));
 }
 
 internal static partial class TestCaseFactory
 {
     public const string LoadErrorKind = "loadError";
     public const string RunErrorsKind = "runErrors";
+    public const string SuiteErrorKind = "suiteError";
     public const string LoadErrorTitle = "(file failed to load)";
     /// <summary>Unhandled errors of a run, or a run that broke off.</summary>
     public const string RunErrorsFqn = "(Vitest errors)";
+
+    /// <summary>On Windows file paths compare case-insensitively, elsewhere exactly.</summary>
+    public static StringComparer PathComparer { get; } = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     public static TestCase Create(TestInfo test, string source)
     {
@@ -49,6 +61,12 @@ internal static partial class TestCaseFactory
             title,
         });
         testCase.SetPropertyValue(VitestProperties.Names, test.Names);
+        if (!string.IsNullOrEmpty(test.Id))
+        {
+            testCase.SetPropertyValue(VitestProperties.Id, test.Id);
+            testCase.SetPropertyValue(VitestProperties.Ambiguous, test.Ambiguous);
+        }
+
         foreach (var tag in test.Tags ?? [])
         {
             testCase.Traits.Add("Tag", tag);
@@ -67,6 +85,25 @@ internal static partial class TestCaseFactory
         };
         testCase.SetPropertyValue(VitestProperties.Hierarchy, new[] { null, module.RelativeFile, FileName(module.RelativeFile), LoadErrorTitle });
         testCase.SetPropertyValue(VitestProperties.Kind, LoadErrorKind);
+        return testCase;
+    }
+
+    /// <summary>
+    /// The errors of a suite or file that no test result carries (e.g. a failing afterAll).
+    /// Without Vitest.Names, so running it reruns its whole file.
+    /// </summary>
+    public static TestCase CreateSuiteError(TestInfo info, string source)
+    {
+        var title = info.Names.Length > 0 ? info.Names[^1] : info.Fqn;
+        var describes = info.Names.Length > 1 ? string.Join(" > ", info.Names[..^1]) : null;
+        var testCase = new TestCase(info.Fqn, VitestExecutor.ExecutorUri, source)
+        {
+            DisplayName = title,
+            CodeFilePath = ToLocalPath(info.File),
+            LineNumber = Math.Max(1, info.Line),
+        };
+        testCase.SetPropertyValue(VitestProperties.Hierarchy, new[] { null, info.RelativeFile, describes ?? FileName(info.RelativeFile), title });
+        testCase.SetPropertyValue(VitestProperties.Kind, SuiteErrorKind);
         return testCase;
     }
 

@@ -60,7 +60,7 @@ public sealed class VitestExecutor : ITestExecutor
         ArgumentNullException.ThrowIfNull(frameworkHandle);
         cancellation = new CancellationTokenSource();
 
-        foreach (var group in tests.GroupBy(t => t.Source, StringComparer.OrdinalIgnoreCase))
+        foreach (var group in tests.GroupBy(t => t.Source, TestCaseFactory.PathComparer))
         {
             if (cancellation.IsCancellationRequested) return;
             var settings = Sources.Load(group.Key, frameworkHandle);

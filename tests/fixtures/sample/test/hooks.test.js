@@ -1,4 +1,4 @@
-import { describe, it, beforeAll, expect } from 'vitest';
+import { describe, it, beforeAll, afterAll, expect } from 'vitest';
 
 describe('suite with failing beforeAll', () => {
     beforeAll(() => {
@@ -13,4 +13,12 @@ describe('suite without problems', () => {
     it('runs', () => {
         expect(1).toBe(1);
     });
+});
+
+describe('suite with failing afterAll', () => {
+    afterAll(() => {
+        throw new Error('afterAll exploded');
+    });
+
+    it('passes before the hook fails', () => {});
 });

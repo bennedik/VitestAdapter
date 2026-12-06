@@ -14,6 +14,7 @@ namespace Bennedik.VitestAdapter.Tests;
 public sealed class FixtureTests
 {
     private const string Basic = "test/basic.test.js";
+    private const string AfterAllError = "test/hooks.test.js > suite with failing afterAll > (suite error)";
     private static List<TestCase> discovered = [];
     private static RecordingHandle runAll = new();
     private static string source = "";
@@ -42,10 +43,10 @@ public sealed class FixtureTests
     [TestMethod]
     public void DiscoversEveryTestOnceWithUniqueNames()
     {
-        // 175 Vitest tests + 1 synthetic test for the file that fails to load.
-        Assert.HasCount(176, discovered);
-        Assert.HasCount(176, discovered.Select(t => t.FullyQualifiedName).Distinct().ToList());
-        Assert.HasCount(176, discovered.Select(t => t.Id).Distinct().ToList());
+        // 176 Vitest tests + 1 synthetic test for the file that fails to load.
+        Assert.HasCount(177, discovered);
+        Assert.HasCount(177, discovered.Select(t => t.FullyQualifiedName).Distinct().ToList());
+        Assert.HasCount(177, discovered.Select(t => t.Id).Distinct().ToList());
     }
 
     [TestMethod]
@@ -106,12 +107,14 @@ public sealed class FixtureTests
     [TestMethod]
     public void RunAllReportsEveryDiscoveredTestOnce()
     {
+        // Plus the afterAll failure, which only a run can find.
+        var runOnly = new[] { AfterAllError };
         CollectionAssert.AreEquivalent(
-            discovered.Select(t => t.FullyQualifiedName).ToList(),
+            discovered.Select(t => t.FullyQualifiedName).Concat(runOnly).ToList(),
             runAll.Results.Select(r => r.TestCase.FullyQualifiedName).ToList());
         CollectionAssert.AreEquivalent(
             discovered.Select(t => t.Id).ToList(),
-            runAll.Results.Select(r => r.TestCase.Id).ToList(),
+            runAll.Results.Where(r => !runOnly.Contains(r.TestCase.FullyQualifiedName)).Select(r => r.TestCase.Id).ToList(),
             "Run-all results must have the same TestCase ids as discovery, or Test Explorer shows them twice.");
     }
 
@@ -119,9 +122,9 @@ public sealed class FixtureTests
     public void RunAllOutcomesMatchVitest()
     {
         var outcomes = runAll.Results.GroupBy(r => r.Outcome).ToDictionary(g => g.Key, g => g.Count());
-        Assert.AreEqual(7, outcomes[TestOutcome.Failed]);
+        Assert.AreEqual(8, outcomes[TestOutcome.Failed]);
         Assert.AreEqual(3, outcomes[TestOutcome.Skipped]);
-        Assert.AreEqual(166, outcomes[TestOutcome.Passed]);
+        Assert.AreEqual(167, outcomes[TestOutcome.Passed]);
     }
 
     [TestMethod]
@@ -153,6 +156,42 @@ public sealed class FixtureTests
         Assert.AreEqual(TestOutcome.Failed, result.Outcome);
         StringAssert.Contains(result.ErrorMessage, "beforeAll exploded");
         Assert.AreEqual(TestOutcome.Passed, runAll.Result(Fixture.Fqn("test/hooks.test.js", "suite without problems", "runs")).Outcome);
+    }
+
+    [TestMethod]
+    public void AFailingAfterAllIsNotHidden()
+    {
+        Assert.AreEqual(TestOutcome.Passed, runAll.Result(Fixture.Fqn("test/hooks.test.js", "suite with failing afterAll", "passes before the hook fails")).Outcome);
+        var error = runAll.Result(AfterAllError);
+        Assert.AreEqual(TestOutcome.Failed, error.Outcome);
+        StringAssert.Contains(error.ErrorMessage, "afterAll exploded");
+        Assert.AreEqual(Path.Combine(Fixture.Root, "test", "hooks.test.js"), error.TestCase.CodeFilePath);
+    }
+
+    [TestMethod]
+    public void AFailingAfterAllIsReportedInASelectedRunToo()
+    {
+        var handle = new RecordingHandle();
+
+        new VitestExecutor().RunTests([Discovered(Fixture.Fqn("test/hooks.test.js", "suite with failing afterAll", "passes before the hook fails"))], null, handle);
+
+        Assert.AreEqual(TestOutcome.Failed, handle.Result(AfterAllError).Outcome);
+    }
+
+    [TestMethod]
+    public void SelectingOneOfSeveralTestsWithTheSameNameRunsOnlyThatOne()
+    {
+        var second = Discovered(Fixture.Fqn(Basic, "names", "same title") + " [2]");
+        var settings = AdapterSettings.TryLoad(source)!;
+        var request = new RunSession(source, settings, new RecordingHandle(), [second], null).BuildRequest();
+        var messages = new List<RunnerMessage>();
+
+        new NodeRunner(settings, new RecordingHandle()).Run(request, messages.Add, CancellationToken.None);
+
+        CollectionAssert.AreEqual(
+            new[] { second.FullyQualifiedName },
+            messages.Where(m => m.Type == "result").Select(m => m.Test!.Fqn).ToList(),
+            "The other tests named 'same title' must not run.");
     }
 
     [TestMethod]
@@ -226,26 +265,47 @@ public sealed class FixtureTests
     [Timeout(60_000, CooperativeCancellation = true)]
     public void ATestStuckInASynchronousLoopIsStoppedByTheTimeout()
     {
+        var handle = RunHanging("sync", out var hangs, out var neighbour, out var elapsed);
+
+        var result = handle.Result(hangs.FullyQualifiedName);
+        Assert.AreEqual(TestOutcome.Failed, result.Outcome);
+        StringAssert.Contains(result.ErrorMessage, "VitestTimeout");
+        Assert.IsLessThan(30, elapsed.TotalSeconds);
+        Assert.IsTrue(handle.Messages.Any(m => m.Level == TestMessageLevel.Error));
+        // The blocked worker never reports the neighbour to Vitest either, so it fails
+        // as "no result"; it must not be missing.
+        Assert.AreEqual(TestOutcome.Failed, handle.Result(neighbour.FullyQualifiedName).Outcome);
+    }
+
+    [TestMethod]
+    [Timeout(60_000, CooperativeCancellation = true)]
+    public void ResultsBeforeAHangingTestSurviveTheTimeout()
+    {
+        var handle = RunHanging("async", out var hangs, out var neighbour, out _);
+
+        StringAssert.Contains(handle.Result(hangs.FullyQualifiedName).ErrorMessage, "VitestTimeout");
+        Assert.AreEqual(TestOutcome.Passed, handle.Result(neighbour.FullyQualifiedName).Outcome, "It finished before the hang; its result must not be lost.");
+    }
+
+    private static RecordingHandle RunHanging(string mode, out TestCase hangs, out TestCase neighbour, out TimeSpan elapsed)
+    {
         var shortTimeout = Fixture.CreateSource(Fixture.Root, timeoutSeconds: 3);
-        var loops = Discovered(Fixture.Fqn("test/timing.test.js", "loops forever"));
-        var neighbour = Discovered(Fixture.Fqn("test/timing.test.js", "leaves a timer running"));
+        hangs = Discovered(Fixture.Fqn("test/timing.test.js", "hangs"));
+        neighbour = Discovered(Fixture.Fqn("test/timing.test.js", "leaves a timer running"));
         var handle = new RecordingHandle();
         var watch = Stopwatch.StartNew();
-        Environment.SetEnvironmentVariable("VITEST_ADAPTER_FIXTURE_HANG", "1");
+        Environment.SetEnvironmentVariable("VITEST_ADAPTER_FIXTURE_HANG", mode);
         try
         {
-            new VitestExecutor().RunTests([Relocate(loops, shortTimeout), Relocate(neighbour, shortTimeout)], null, handle);
+            new VitestExecutor().RunTests([Relocate(hangs, shortTimeout), Relocate(neighbour, shortTimeout)], null, handle);
         }
         finally
         {
             Environment.SetEnvironmentVariable("VITEST_ADAPTER_FIXTURE_HANG", null);
         }
 
-        var result = handle.Result(loops.FullyQualifiedName);
-        Assert.AreEqual(TestOutcome.Failed, result.Outcome);
-        StringAssert.Contains(result.ErrorMessage, "VitestTimeout");
-        Assert.IsLessThan(30, watch.Elapsed.TotalSeconds);
-        Assert.IsTrue(handle.Messages.Any(m => m.Level == TestMessageLevel.Error));
+        elapsed = watch.Elapsed;
+        return handle;
     }
 
     [TestMethod]

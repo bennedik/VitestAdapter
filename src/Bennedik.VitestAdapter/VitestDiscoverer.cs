@@ -45,13 +45,16 @@ public sealed class VitestDiscoverer : ITestDiscoverer
                         $"[Vitest] {message.Module.RelativeFile} failed to load: {ResultFactory.FormatMessages(message.Errors ?? [])}");
                     found.Add(TestCaseFactory.CreateLoadError(message.Module, source));
                     break;
+                case "suiteError" when message.Test is not null:
+                    found.Add(TestCaseFactory.CreateSuiteError(message.Test, source));
+                    break;
                 case "log":
                     Sources.Log(logger, message);
                     break;
             }
         }, cancellationToken);
 
-        if (!outcome.Ended)
+        if (!outcome.Ended || outcome.FatalError is not null)
         {
             logger.SendMessage(TestMessageLevel.Error, $"[Vitest] Discovery in {settings.Root} failed. {outcome.Describe(settings.TimeoutSeconds)}");
         }

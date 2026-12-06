@@ -23,7 +23,7 @@ internal sealed class RunSession
 
     private readonly HashSet<string> started = new(StringComparer.Ordinal);
     private readonly HashSet<string> finished = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<ErrorInfo>> loadErrors = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<ErrorInfo>> loadErrors = new(TestCaseFactory.PathComparer);
 
     public RunSession(string source, AdapterSettings settings, IFrameworkHandle handle, List<TestCase>? requested, string? scriptPath)
     {
@@ -60,7 +60,9 @@ internal sealed class RunSession
 
     internal RunnerRequest BuildRequest()
     {
-        if (requested is null)
+        // "(Vitest errors)" belongs to no file: only a run of everything can show whether
+        // the unhandled errors are gone. Only the requested results are recorded.
+        if (requested is null || requested.Values.Any(t => KindOf(t) == TestCaseFactory.RunErrorsKind))
         {
             return new RunnerRequest { Mode = "run", Root = settings.Root, Config = settings.Config };
         }
@@ -68,25 +70,32 @@ internal sealed class RunSession
         var files = new List<FileRequest>();
         var byFile = requested.Values
             .Where(t => !string.IsNullOrEmpty(t.CodeFilePath))
-            .GroupBy(t => Path.GetFullPath(t.CodeFilePath!), StringComparer.OrdinalIgnoreCase);
+            .GroupBy(t => Path.GetFullPath(t.CodeFilePath!), TestCaseFactory.PathComparer);
         foreach (var group in byFile)
         {
             List<string[]>? names = [];
+            List<string>? ids = [];
+            var ambiguous = false;
             foreach (var testCase in group)
             {
                 var testNames = testCase.GetPropertyValue<string[]?>(VitestProperties.Names, null);
                 if (testNames is null || testNames.Length == 0)
                 {
-                    // A file that failed to load, or a TestCase without our property:
-                    // run the whole file; results are still mapped by FQN.
+                    // A file that failed to load, a suite error, or a TestCase without our
+                    // property: run the whole file; results are still mapped by FQN.
                     names = null;
                     break;
                 }
 
                 names.Add(testNames);
+                ambiguous |= testCase.GetPropertyValue(VitestProperties.Ambiguous, false);
+                var id = testCase.GetPropertyValue<string?>(VitestProperties.Id, null);
+                if (string.IsNullOrEmpty(id)) ids = null;
+                else ids?.Add(id);
             }
 
-            files.Add(new FileRequest { File = group.Key, Names = names });
+            // Names select every test with that name; ids pick the one that was meant.
+            files.Add(new FileRequest { File = group.Key, Names = names, Ids = names is not null && ambiguous ? ids : null });
         }
 
         return new RunnerRequest { Mode = "run", Root = settings.Root, Config = settings.Config, Files = files };
@@ -138,6 +147,16 @@ internal sealed class RunSession
                 break;
             }
 
+            case "suiteError" when message.Test is not null:
+            {
+                var errors = message.Errors ?? [];
+                var test = message.Test;
+                // Recorded even when not requested: the failure must not stay hidden.
+                var testCase = requested?.GetValueOrDefault(test.Fqn) ?? GetOrCreate(test.Fqn, () => TestCaseFactory.CreateSuiteError(test, source));
+                Record(ResultFactory.Failed(testCase, ResultFactory.FormatMessages(errors), ResultFactory.FormatStacks(errors)));
+                break;
+            }
+
             case "unhandledErrors":
             {
                 var errors = message.Errors ?? [];
@@ -150,9 +169,11 @@ internal sealed class RunSession
 
             case "output" when message.Output is { Count: > 0 }:
             {
-                var where = message.Module?.RelativeFile ?? "the run";
                 var text = string.Concat(message.Output.Select(o => o.Content));
-                handle.SendMessage(TestMessageLevel.Informational, $"[Vitest] Console output of {where} outside of tests:{Environment.NewLine}{text.TrimEnd()}");
+                var what = message.Test is not null
+                    ? $"Console output of {message.Test.Fqn} that arrived after its result"
+                    : $"Console output of {message.Module?.RelativeFile ?? "the run"} outside of tests";
+                handle.SendMessage(TestMessageLevel.Informational, $"[Vitest] {what}:{Environment.NewLine}{text.TrimEnd()}");
                 break;
             }
 
@@ -164,7 +185,9 @@ internal sealed class RunSession
 
     private void Finish(RunnerOutcome outcome)
     {
-        var broken = !outcome.Ended && !outcome.Cancelled;
+        // A fatal error can follow the "end" message (e.g. a failing globalSetup), so it
+        // counts as broken even then.
+        var broken = (!outcome.Ended || outcome.FatalError is not null) && !outcome.Cancelled;
         if (broken)
         {
             handle.SendMessage(TestMessageLevel.Error, $"[Vitest] {outcome.Describe(settings.TimeoutSeconds)}");
@@ -182,7 +205,7 @@ internal sealed class RunSession
                 continue;
             }
 
-            var kind = testCase.GetPropertyValue<string?>(VitestProperties.Kind, null);
+            var kind = KindOf(testCase);
             var file = string.IsNullOrEmpty(testCase.CodeFilePath) ? null : Path.GetFullPath(testCase.CodeFilePath);
             if (file is not null && loadErrors.TryGetValue(file, out var errors))
             {
@@ -200,7 +223,7 @@ internal sealed class RunSession
                     ErrorMessage = "The file loads now. Rebuild the test project or refresh Test Explorer to see its tests.",
                 });
             }
-            else if (kind == TestCaseFactory.RunErrorsKind)
+            else if (kind is TestCaseFactory.RunErrorsKind or TestCaseFactory.SuiteErrorKind)
             {
                 Record(new TestResult(testCase) { Outcome = TestOutcome.Passed });
             }
@@ -221,6 +244,8 @@ internal sealed class RunSession
             Record(ResultFactory.Failed(RunErrorsTestCase(), outcome.Describe(settings.TimeoutSeconds)));
         }
     }
+
+    private static string? KindOf(TestCase testCase) => testCase.GetPropertyValue<string?>(VitestProperties.Kind, null);
 
     private TestCase? Resolve(TestInfo test)
     {

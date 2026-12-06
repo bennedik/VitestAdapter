@@ -26,7 +26,8 @@
   <ItemGroup Condition="'$(VitestTrackTestFiles)' == 'true'">
     <!-- A changed test file recompiles the (empty) test dll; Visual Studio then runs discovery again. -->
     <CustomAdditionalCompileInputs Include="@(VitestTestFile)" />
-    <UpToDateCheckInput Include="@(VitestTestFile)" Set="Vitest" />
+    <!-- No Set: the default set compares inputs with the built assembly. A set without outputs is never checked. -->
+    <UpToDateCheckInput Include="@(VitestTestFile)" />
   </ItemGroup>
 
   <Target Name="_VitestCheckSettings" BeforeTargets="CoreCompile">

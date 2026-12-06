@@ -19,8 +19,8 @@ if ($LASTEXITCODE -ne 1) { throw "dotnet test exited with $LASTEXITCODE; expecte
 
 [xml]$trx = Get-Content (Join-Path $results 'sample.trx')
 $counters = $trx.TestRun.ResultSummary.Counters
-# Skipped tests count as not executed: 176 - 173 = 3 (it.skip, it.todo, it.runIf).
-$expected = [ordered]@{ total = 176; executed = 173; passed = 166; failed = 7 }
+# Skipped tests count as not executed: 178 - 175 = 3 (it.skip, it.todo, it.runIf).
+$expected = [ordered]@{ total = 178; executed = 175; passed = 167; failed = 8 }
 $failures = @()
 foreach ($name in $expected.Keys) {
     $actual = [int]$counters.$name

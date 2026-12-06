@@ -183,4 +183,34 @@ public sealed class RunRequestTests
 
         Assert.IsNull(session.BuildRequest().Files!.Single().Names);
     }
+
+    [TestMethod]
+    public void RerunningVitestErrorsRunsEverything()
+    {
+        var session = new RunSession("x.dll", FakeRunner.Settings(), new RecordingHandle(),
+            [TestCaseFactory.CreateRunErrors("x.dll"), FakeRunner.TestCase("test/a.test.js > two", "two")], null);
+
+        Assert.IsNull(session.BuildRequest().Files, "Unhandled errors belong to no file; only a full run can show they are gone.");
+    }
+
+    [TestMethod]
+    public void TestsWithTheSameNameAreSelectedByIdToo()
+    {
+        static TestCase WithId(TestCase testCase, string id, bool ambiguous)
+        {
+            testCase.SetPropertyValue(VitestProperties.Id, id);
+            testCase.SetPropertyValue(VitestProperties.Ambiguous, ambiguous);
+            return testCase;
+        }
+
+        var duplicate = WithId(FakeRunner.TestCase("test/a.test.js > same [2]", "same"), "f_1", ambiguous: true);
+        var other = WithId(FakeRunner.TestCase("test/a.test.js > other", "other"), "f_2", ambiguous: false);
+        var unique = WithId(FakeRunner.TestCase("test/a.test.js > other", "other"), "f_2", ambiguous: false);
+
+        var withDuplicate = new RunSession("x.dll", FakeRunner.Settings(), new RecordingHandle(), [duplicate, other], null).BuildRequest().Files!.Single();
+        var withoutDuplicate = new RunSession("x.dll", FakeRunner.Settings(), new RecordingHandle(), [unique], null).BuildRequest().Files!.Single();
+
+        CollectionAssert.AreEquivalent(new[] { "f_1", "f_2" }, withDuplicate.Ids);
+        Assert.IsNull(withoutDuplicate.Ids, "Unique names select by name only, which survives edits to the file.");
+    }
 }

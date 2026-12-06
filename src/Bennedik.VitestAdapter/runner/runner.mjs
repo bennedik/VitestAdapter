@@ -6,7 +6,12 @@
 //   { "mode": "discover" | "run",
 //     "root": "<absolute project root>",
 //     "config": "<optional vitest config path>",
-//     "files": null | [ { "file": "<absolute path>", "names": null | [ ["describe", "title"], ... ] } ] }
+//     "files": null | [ { "file": "<absolute path>",
+//                         "names": null | [ ["describe", "title"], ... ],
+//                         "ids": null | [ "<Vitest task id>", ... ] } ] }
+//
+// "ids" is sent for a file when a selected test shares its name with another test of
+// the file; the name pattern alone would run all of them.
 //
 // Output: one protocol message per line on stdout, prefixed with MARKER. Anything
 // else Vitest prints goes to stderr.
@@ -22,6 +27,9 @@ const MARKER = '@@vitest-adapter@@ ';
 const PROTOCOL_VERSION = 1;
 const MIN_VITEST_MAJOR = 4;
 const CLOSE_TIMEOUT_MS = 5000;
+// A finished test's result is held this long for console output that arrives late,
+// then sent even if its file has not finished (a later test may hang).
+const RESULT_HOLD_MS = 1000;
 
 // ---------------------------------------------------------------------------
 // Output
@@ -91,20 +99,31 @@ function computeFqns(module) {
     const byId = new Map();
     const used = new Set();
     const rel = module.relativeModuleId.replace(/\\/g, '/');
-    for (const test of module.children.allTests()) {
+    const tests = [...module.children.allTests()];
+    for (const test of tests) {
         const base = [rel, ...namePath(test)].join(' > ');
         let fqn = base;
         for (let n = 2; used.has(fqn); n++) fqn = `${base} [${n}]`;
         used.add(fqn);
         byId.set(test.id, fqn);
     }
+
+    // Tests whose full name (as Vitest's testNamePattern sees it) is not unique in
+    // the file cannot be selected by name alone.
+    const countByName = new Map();
+    for (const test of tests) {
+        const name = namePath(test).join(' ');
+        countByName.set(name, (countByName.get(name) ?? 0) + 1);
+    }
+    byId.ambiguous = new Set(tests.filter((t) => countByName.get(namePath(t).join(' ')) > 1).map((t) => t.id));
     return byId;
 }
 
-function testInfo(test, fqn) {
+function testInfo(test, fqns) {
     return {
-        fqn,
+        fqn: fqns.get(test.id),
         id: test.id,
+        ambiguous: fqns.ambiguous?.has(test.id) ?? false,
         file: test.module.moduleId,
         relativeFile: test.module.relativeModuleId.replace(/\\/g, '/'),
         names: namePath(test),
@@ -147,8 +166,9 @@ async function loadVitest(root) {
     return { module, version };
 }
 
-async function createVitestInstance(vitestNode, request, reporter) {
+async function createVitestInstance(vitestNode, request, reporter, extraOptions = {}) {
     const options = {
+        ...extraOptions,
         watch: false,
         root: request.root,
         includeTaskLocation: true,
@@ -170,8 +190,10 @@ async function closeVitest(vitest) {
     clearTimeout(timer);
 }
 
+/** A key for comparing file paths: case-insensitive only where the file system is (Windows). */
 function normalizePath(file) {
-    return path.resolve(file).replace(/\\/g, '/').toLowerCase();
+    const resolved = path.resolve(file).replace(/\\/g, '/');
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 function escapeRegExp(text) {
@@ -190,11 +212,20 @@ async function discover(vitestNode, request) {
         for (const module of result.testModules) {
             const fqns = computeFqns(module);
             for (const test of module.children.allTests()) {
-                send({ type: 'test', test: testInfo(test, fqns.get(test.id)) });
+                send({ type: 'test', test: testInfo(test, fqns) });
             }
             const errors = module.errors();
-            if (errors.length > 0) {
+            const hasTests = fqns.size > 0;
+            if (errors.length > 0 && !hasTests) {
                 send({ type: 'moduleError', module: moduleInfo(module), errors: errors.map(serializeError) });
+            } else if (hasTests) {
+                // E.g. a describe callback that throws after some tests were collected.
+                for (const owner of [module, ...module.children.allSuites()]) {
+                    const ownErrors = owner.errors();
+                    if (ownErrors.length > 0) {
+                        send({ type: 'suiteError', test: suiteErrorInfo(module, owner), errors: ownErrors.map(serializeError) });
+                    }
+                }
             }
         }
         for (const error of result.unhandledErrors ?? []) {
@@ -209,16 +240,21 @@ async function discover(vitestNode, request) {
 // ---------------------------------------------------------------------------
 // Run
 
+const SUITE_ERROR_TITLE = '(suite error)';
+const FILE_ERROR_TITLE = '(file error)';
+
 class AdapterReporter {
     constructor() {
         this.fqnsByModule = new Map();   // moduleId -> Map(testId -> fqn)
-        this.fqnById = new Map();        // testId -> fqn
         this.logsByTask = new Map();     // taskId -> [{type, content}]
-        this.pending = new Map();        // moduleId -> [TestCase]
+        this.held = new Map();           // moduleId -> [{ test, at }] finished, not yet sent
         this.reported = new Set();       // testId
-        this.patterns = new Map();       // normalized moduleId -> RegExp (partial runs)
+        this.selections = new Map();     // normalized moduleId -> { pattern, ids } (partial runs)
         this.erroredModules = new Set(); // moduleId with a reported moduleError
+        this.shownErrors = new Set();    // id of a module/suite whose errors a test result carried
         this.ended = false;
+        this.timer = setInterval(() => this.sendHeld(Date.now() - RESULT_HOLD_MS), 250);
+        this.timer.unref();
     }
 
     fqnsFor(module) {
@@ -226,7 +262,6 @@ class AdapterReporter {
         if (!fqns) {
             fqns = computeFqns(module);
             this.fqnsByModule.set(module.moduleId, fqns);
-            for (const [id, fqn] of fqns) this.fqnById.set(id, fqn);
         }
         return fqns;
     }
@@ -239,14 +274,15 @@ class AdapterReporter {
         // Tests filtered out of this run (and it.skip / it.todo) are reported as
         // ready too; only announce tests that will actually run.
         if (test.options.mode === 'skip' || test.options.mode === 'todo') return;
-        const fqn = this.fqnsFor(test.module).get(test.id);
-        send({ type: 'start', test: testInfo(test, fqn) });
+        send({ type: 'start', test: testInfo(test, this.fqnsFor(test.module)) });
     }
 
     onTestCaseResult(test) {
-        let list = this.pending.get(test.module.moduleId);
-        if (!list) this.pending.set(test.module.moduleId, list = []);
-        list.push(test);
+        // Console output arrives asynchronously, so hold the result briefly; the
+        // timer or the end of the file sends it.
+        let list = this.held.get(test.module.moduleId);
+        if (!list) this.held.set(test.module.moduleId, list = []);
+        list.push({ test, at: Date.now() });
     }
 
     onUserConsoleLog(log) {
@@ -260,50 +296,66 @@ class AdapterReporter {
         this.flushModule(module);
     }
 
-    /** Errors of the module and of the suites above a test, outermost first. */
-    ancestorErrors(test) {
-        const errors = [];
-        for (let p = test.parent; p; p = p.type === 'module' ? null : p.parent) {
-            if (typeof p.errors === 'function') errors.unshift(...p.errors());
+    /** Sends held results that finished before `before` (all of them if omitted). */
+    sendHeld(before = Infinity) {
+        for (const [moduleId, list] of this.held) {
+            const keep = list.filter((entry) => entry.at > before);
+            for (const entry of list) if (entry.at <= before) this.report(entry.test);
+            if (keep.length > 0) this.held.set(moduleId, keep);
+            else this.held.delete(moduleId);
         }
-        return errors;
     }
 
     isRequested(test) {
-        const pattern = this.patterns.get(normalizePath(test.module.moduleId));
-        if (!pattern) return true;
-        return pattern.test(namePath(test).join(' '));
+        const selection = this.selections.get(normalizePath(test.module.moduleId));
+        if (!selection) return true;
+        if (selection.ids && !selection.ids.has(test.id)) return false;
+        return selection.pattern.test(namePath(test).join(' '));
+    }
+
+    report(test) {
+        if (this.reported.has(test.id)) return;
+        const result = test.result();
+        if (result.state === 'pending') return;
+        this.reported.add(test.id);
+        if (result.state === 'skipped' && !this.isRequested(test)) return;
+        this.emitResult(test, result);
     }
 
     flushModule(module) {
-        const fqns = this.fqnsFor(module);
-        const finished = this.pending.get(module.moduleId) ?? [];
-        this.pending.delete(module.moduleId);
+        const held = this.held.get(module.moduleId) ?? [];
+        this.held.delete(module.moduleId);
+        for (const entry of held) this.report(entry.test);
 
         // Tests without onTestCaseResult (e.g. a suite failed in beforeAll) still
-        // need a result: take every test of the module that was not reported yet.
-        const tests = [...finished];
-        for (const test of module.children.allTests()) {
-            if (!finished.includes(test)) tests.push(test);
-        }
+        // need a result.
+        const tests = [...module.children.allTests()];
+        for (const test of tests) this.report(test);
 
+        const fqns = this.fqnsFor(module);
         for (const test of tests) {
-            if (this.reported.has(test.id)) continue;
-            const result = test.result();
-            if (result.state === 'pending') continue;
-            if (result.state === 'skipped' && !this.isRequested(test)) {
-                this.reported.add(test.id);
-                continue;
+            const logs = this.logsByTask.get(test.id);
+            if (logs && this.reported.has(test.id)) {
+                // Arrived after the result was sent.
+                this.logsByTask.delete(test.id);
+                send({ type: 'output', module: moduleInfo(module), test: testInfo(test, fqns), output: logs });
             }
-            this.reported.add(test.id);
-            this.emitResult(test, fqns.get(test.id), result);
         }
 
         const moduleErrors = module.errors();
-        if (moduleErrors.length > 0 && !this.erroredModules.has(module.moduleId)
-            && [...module.children.allTests()].length === 0) {
-            this.erroredModules.add(module.moduleId);
-            send({ type: 'moduleError', module: moduleInfo(module), errors: moduleErrors.map(serializeError) });
+        if (tests.length === 0) {
+            if (moduleErrors.length > 0 && !this.erroredModules.has(module.moduleId)) {
+                this.erroredModules.add(module.moduleId);
+                send({ type: 'moduleError', module: moduleInfo(module), errors: moduleErrors.map(serializeError) });
+            }
+        } else {
+            // Errors no test result carries, e.g. a failing afterAll after passing tests.
+            for (const owner of [module, ...module.children.allSuites()]) {
+                const errors = owner.errors();
+                if (errors.length === 0 || this.shownErrors.has(owner.id)) continue;
+                this.shownErrors.add(owner.id);
+                send({ type: 'suiteError', test: suiteErrorInfo(module, owner), errors: errors.map(serializeError) });
+            }
         }
 
         // Console output of hooks and module-level code: not owned by a test.
@@ -317,11 +369,19 @@ class AdapterReporter {
         }
     }
 
-    emitResult(test, fqn, result) {
+    emitResult(test, result) {
         let outcome = result.state;             // passed | failed | skipped
         let errors = (result.errors ?? []).map(serializeError);
         if (outcome === 'skipped') {
-            const inherited = this.ancestorErrors(test);
+            // Skipped because a beforeAll (or the suite itself) failed: fail with that error.
+            const inherited = [];
+            for (let p = test.parent; p; p = p.type === 'module' ? null : p.parent) {
+                const own = p.errors();
+                if (own.length > 0) {
+                    inherited.unshift(...own);
+                    this.shownErrors.add(p.id);
+                }
+            }
             if (inherited.length > 0) {
                 outcome = 'failed';
                 errors = inherited.map(serializeError);
@@ -332,7 +392,7 @@ class AdapterReporter {
         this.logsByTask.delete(test.id);
         send({
             type: 'result',
-            test: testInfo(test, fqn),
+            test: testInfo(test, this.fqnsFor(test.module)),
             outcome,
             durationMs: diagnostic?.duration ?? 0,
             retryCount: diagnostic?.retryCount ?? 0,
@@ -343,7 +403,9 @@ class AdapterReporter {
     }
 
     onTestRunEnd(modules, unhandledErrors, reason) {
+        clearInterval(this.timer);
         for (const module of modules) this.flushModule(module);
+        this.sendHeld();
         const orphanLogs = [...this.logsByTask.values()].flat();
         if (orphanLogs.length > 0) send({ type: 'output', module: null, output: orphanLogs });
         this.logsByTask.clear();
@@ -355,9 +417,39 @@ class AdapterReporter {
     }
 }
 
-async function run(vitestNode, request) {
+/** The synthetic test that carries the errors of a suite or module. */
+function suiteErrorInfo(module, owner) {
+    const rel = module.relativeModuleId.replace(/\\/g, '/');
+    const names = owner === module ? [FILE_ERROR_TITLE] : [...namePath(owner), SUITE_ERROR_TITLE];
+    return {
+        fqn: [rel, ...names].join(' > '),
+        file: module.moduleId,
+        relativeFile: rel,
+        names,
+        line: owner.location?.line ?? 1,
+        column: owner.location?.column ?? 0,
+    };
+}
+
+/** True for Vitest 4.0, which ignores a specification's testNamePattern and testIds. */
+function lacksSpecFilters(version) {
+    const [major, minor] = version.split('.').map((n) => Number.parseInt(n, 10));
+    return major === 4 && minor === 0;
+}
+
+function namePattern(names) {
+    return new RegExp(`^(?:${names.map((n) => escapeRegExp(n.join(' '))).join('|')})$`);
+}
+
+async function run(vitestNode, request, version) {
     const reporter = new AdapterReporter();
-    const vitest = await createVitestInstance(vitestNode, request, reporter);
+    const extraOptions = {};
+    if (request.files && lacksSpecFilters(version) && request.files.every((f) => f.names && f.names.length > 0)) {
+        // One pattern for all files; it may select a few extra tests, whose results
+        // the adapter ignores.
+        extraOptions.testNamePattern = namePattern(request.files.flatMap((f) => f.names));
+    }
+    const vitest = await createVitestInstance(vitestNode, request, reporter, extraOptions);
     try {
         if (!request.files) {
             await vitest.start();
@@ -375,10 +467,13 @@ async function run(vitestNode, request) {
                 if (!entry) continue;
                 found.add(key);
                 if (entry.names && entry.names.length > 0) {
-                    const alternatives = entry.names.map((names) => escapeRegExp(names.join(' ')));
-                    const pattern = new RegExp(`^(?:${alternatives.join('|')})$`);
+                    const pattern = namePattern(entry.names);
                     spec.testNamePattern = pattern;
-                    reporter.patterns.set(key, pattern);
+                    // Vitest 4.1+ runs a test only if it matches both the pattern and the
+                    // ids. 4.0 ignores both here (see lacksSpecFilters).
+                    const ids = entry.ids && entry.ids.length > 0 ? new Set(entry.ids) : null;
+                    if (ids) spec.testIds = [...ids];
+                    reporter.selections.set(key, { pattern, ids });
                 }
                 specs.push(spec);
             }
@@ -388,12 +483,15 @@ async function run(vitestNode, request) {
                 }
             }
             if (specs.length > 0) {
-                await vitest.standalone();
+                // standalone() is 4.1+; 4.0 has init() (deprecated in 4.1).
+                if (typeof vitest.standalone === 'function') await vitest.standalone();
+                else await vitest.init();
                 await vitest.runTestSpecifications(specs, false);
             }
         }
         if (!reporter.ended) send({ type: 'end', reason: 'passed' });
     } finally {
+        clearInterval(reporter.timer);
         await closeVitest(vitest);
     }
 }
@@ -414,7 +512,7 @@ async function main() {
     if (request.mode === 'discover') {
         await discover(vitestNode, request);
     } else if (request.mode === 'run') {
-        await run(vitestNode, request);
+        await run(vitestNode, request, version);
     } else {
         throw new Error(`Unknown mode "${request.mode}"`);
     }

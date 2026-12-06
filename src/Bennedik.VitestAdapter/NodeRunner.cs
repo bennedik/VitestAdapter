@@ -145,55 +145,50 @@ internal sealed class NodeRunner
         Stopwatch? sinceEnd = null;
         Stopwatch? sinceExitOrKill = null;
         var timeout = settings.TimeoutSeconds > 0 ? TimeSpan.FromSeconds(settings.TimeoutSeconds) : Timeout.InfiniteTimeSpan;
+        var lineTaken = false;
 
         while (true)
         {
             if (lines.TryTake(out var line, 100))
             {
-                RunnerMessage? message;
-                try
+                var message = Handle(line);
+                if (message is not null)
                 {
-                    message = Protocol.TryParse(line);
-                }
-                catch (Exception e)
-                {
-                    logger.SendMessage(TestMessageLevel.Warning, $"[Vitest] Unreadable message from runner: {e.Message}: {line}");
-                    continue;
+                    lastActivity.Restart();
+                    switch (message.Type)
+                    {
+                        case "end":
+                            ended = true;
+                            sinceEnd ??= Stopwatch.StartNew();
+                            break;
+                        case "fatal":
+                            fatal = message.Error?.Message ?? "unknown error";
+                            if (message.Error?.Stack is { Length: > 0 } stack) logger.SendMessage(TestMessageLevel.Error, "[Vitest] " + stack);
+                            break;
+                    }
+
+                    onMessage(message);
                 }
 
-                if (message is null)
-                {
-                    if (line.Length > 0) logger.SendMessage(TestMessageLevel.Informational, "[Vitest] " + line);
-                    continue;
-                }
-
-                lastActivity.Restart();
-                switch (message.Type)
-                {
-                    case "end":
-                        ended = true;
-                        sinceEnd ??= Stopwatch.StartNew();
-                        break;
-                    case "fatal":
-                        fatal = message.Error?.Message ?? "unknown error";
-                        if (message.Error?.Stack is { Length: > 0 } stack) logger.SendMessage(TestMessageLevel.Error, "[Vitest] " + stack);
-                        break;
-                }
-
-                onMessage(message);
-                continue;
+                // No "continue": a process that writes without pause must still be
+                // stopped on cancel, timeout and after its exit grace period.
+                lineTaken = true;
             }
-
-            if (lines.IsCompleted)
+            else if (lines.IsCompleted)
             {
                 break;
+            }
+            else
+            {
+                lineTaken = false;
             }
 
             if (sinceExitOrKill is not null)
             {
-                // The process is gone (or being killed), but a child process may still
-                // hold stdout open. Do not wait for it.
-                if (sinceExitOrKill.Elapsed > TimeSpan.FromSeconds(3)) break;
+                // The process is gone (or being killed). Read what it wrote, but a child
+                // process may still hold stdout open: stop after 3 s without output, or
+                // 30 s in all.
+                if ((!lineTaken && sinceExitOrKill.Elapsed > TimeSpan.FromSeconds(3)) || sinceExitOrKill.Elapsed > TimeSpan.FromSeconds(30)) break;
                 continue;
             }
 
@@ -242,6 +237,22 @@ internal sealed class NodeRunner
             FatalError = fatal,
             StderrTail = tail,
         };
+    }
+
+    /// <summary>Parses a stdout line; logs lines that are not protocol messages.</summary>
+    private RunnerMessage? Handle(string line)
+    {
+        try
+        {
+            var message = Protocol.TryParse(line);
+            if (message is null && line.Length > 0) logger.SendMessage(TestMessageLevel.Informational, "[Vitest] " + line);
+            return message;
+        }
+        catch (Exception e)
+        {
+            logger.SendMessage(TestMessageLevel.Warning, $"[Vitest] Unreadable message from runner: {e.Message}: {line}");
+            return null;
+        }
     }
 
     private string ResolveNode()

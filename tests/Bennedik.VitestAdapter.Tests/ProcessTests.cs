@@ -132,4 +132,95 @@ public sealed class ProcessTests
 
         StringAssert.Contains(handle.Result(TestCaseFactory.RunErrorsFqn).ErrorMessage, "VitestNodePath");
     }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void AFatalErrorAfterTheEndMessageFailsARunAll()
+    {
+        // Vitest can end the run from its cleanup path before start() rejects (global setup).
+        var script = FakeRunner.Write("""
+            send({ type: 'end', reason: 'passed' });
+            send({ type: 'fatal', error: { message: 'global setup boom' } });
+            setTimeout(() => process.exit(1), 50);
+            """);
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", FakeRunner.Settings(), handle, requested: null, script).Run(CancellationToken.None);
+
+        var result = handle.Result(TestCaseFactory.RunErrorsFqn);
+        Assert.AreEqual(TestOutcome.Failed, result.Outcome);
+        StringAssert.Contains(result.ErrorMessage, "global setup boom");
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void AFatalErrorAfterTheEndMessageFailsSelectedTests()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'end', reason: 'passed' });
+            send({ type: 'fatal', error: { message: 'global setup boom' } });
+            setTimeout(() => process.exit(1), 50);
+            """);
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > one", "one")], script).Run(CancellationToken.None);
+
+        var result = handle.Result("test/a.test.js > one");
+        Assert.AreEqual(TestOutcome.Failed, result.Outcome, "Not NotFound: the run failed.");
+        StringAssert.Contains(result.ErrorMessage, "global setup boom");
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void AProcessThatKeepsWritingIsStillStoppedByTheTimeout()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'start', test: test('test/a.test.js > stuck', ['stuck']) });
+            setInterval(() => process.stdout.write('noise\n'), 5);
+            """);
+        var handle = new RecordingHandle();
+        var watch = Stopwatch.StartNew();
+
+        new RunSession("x.dll", FakeRunner.Settings(timeoutSeconds: 2), handle, [FakeRunner.TestCase("test/a.test.js > stuck", "stuck")], script).Run(CancellationToken.None);
+
+        StringAssert.Contains(handle.Result("test/a.test.js > stuck").ErrorMessage, "VitestTimeout");
+        Assert.IsLessThan(15, watch.Elapsed.TotalSeconds);
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void CancelWorksWhileTheProcessKeepsWriting()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'start', test: test('test/a.test.js > busy', ['busy']) });
+            setInterval(() => process.stdout.write('noise\n'), 5);
+            """);
+        var handle = new RecordingHandle();
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var watch = Stopwatch.StartNew();
+
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > busy", "busy")], script).Run(cancel.Token);
+
+        Assert.IsLessThan(10, watch.Elapsed.TotalSeconds);
+        Assert.IsEmpty(handle.Results);
+    }
+
+    [TestMethod]
+    [Timeout(30_000, CooperativeCancellation = true)]
+    public void ASuiteErrorIsRecordedEvenWhenItWasNotRequested()
+    {
+        var script = FakeRunner.Write("""
+            send({ type: 'result', test: test('test/a.test.js > s > one', ['s', 'one']), outcome: 'passed', durationMs: 1, errors: [], output: [] });
+            send({ type: 'suiteError', test: test('test/a.test.js > s > (suite error)', ['s', '(suite error)']), errors: [{ message: 'afterAll boom' }] });
+            send({ type: 'end', reason: 'failed' });
+            """);
+        var handle = new RecordingHandle();
+
+        new RunSession("x.dll", FakeRunner.Settings(), handle, [FakeRunner.TestCase("test/a.test.js > s > one", "s", "one")], script).Run(CancellationToken.None);
+
+        Assert.AreEqual(TestOutcome.Passed, handle.Result("test/a.test.js > s > one").Outcome);
+        var error = handle.Result("test/a.test.js > s > (suite error)");
+        Assert.AreEqual(TestOutcome.Failed, error.Outcome);
+        StringAssert.Contains(error.ErrorMessage, "afterAll boom");
+    }
 }

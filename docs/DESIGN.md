@@ -53,7 +53,9 @@ marker exists; every other test dll is ignored. No marker, no Node process.
 The package also adds the project's test files (`**/*.test.*`, `**/*.spec.*`, without
 `node_modules`) as compile inputs and Visual Studio up-to-date-check inputs, so a
 changed test file makes the next build rewrite the dll, and Visual Studio then runs
-discovery again. Set `VitestTrackTestFiles=false` to turn this off.
+discovery again. The up-to-date-check inputs are in the default set, which compares
+them with the built assembly; a named set without outputs would never be checked.
+Set `VitestTrackTestFiles=false` to turn this off.
 
 ### The Node runner
 
@@ -62,7 +64,9 @@ per-version folder under the temp directory when needed. It:
 
 1. Resolves `vitest/node` from the project root (`createRequire(<root>/package.json)`),
    so the project's own Vitest version is used. Minimum: Vitest 4.0 (needs the
-   reporter API with `onTestCaseResult` and `TestSpecification`).
+   reporter API with `onTestCaseResult` and `TestSpecification`). Version
+   differences are handled in the runner: `standalone()` (4.1) or `init()` (4.0), and
+   per-file filters (4.1) or one global name pattern (4.0).
 2. Creates Vitest with `watch: false`, `includeTaskLocation: true`, coverage off,
    `passWithNoTests`, and only its own reporter. Vitest's own log output is sent to
    stderr, so stdout carries only protocol lines.
@@ -71,10 +75,14 @@ per-version folder under the temp directory when needed. It:
 4. **run**: either all tests (`vitest.start()`), or `globTestSpecifications()`
    restricted to the requested files; for a file where only some tests are
    requested, the specification gets a `testNamePattern` that matches exactly the
-   requested full names. One `runTestSpecifications` call for everything.
-5. Streams `start` messages (`onTestCaseReady`) and `result` messages. Results are
-   held until the file ends (`onTestModuleEnd`), because console output is delivered
-   asynchronously and must be attached to the right result.
+   requested full names (and `testIds`, see below). One `runTestSpecifications`
+   call for everything.
+5. Streams `start` messages (`onTestCaseReady`) and `result` messages. A result is
+   held for up to 1 s, or until its file ends (`onTestModuleEnd`), because console
+   output is delivered asynchronously and must be attached to the right result. It
+   is not held until the file ends: if a later test of the file hangs and the run is
+   stopped, the results that were already known must not be lost. Console output that
+   arrives after its test's result is logged separately.
 6. Ends with an `end` message, closes Vitest (bounded wait), waits until stdout is
    flushed, then exits.
 
@@ -104,15 +112,30 @@ TestCase fields:
 | `TestCase.Hierarchy` | `[null, <relative file>, <describe path joined by " > ">, <title>]`; tests outside a `describe` use the file name as the class level |
 | Traits | `Tag` for each Vitest 4.1 tag |
 | `Vitest.Names` (custom) | describe path and title, used to build the name filter |
+| `Vitest.Id`, `Vitest.Ambiguous` (custom) | Vitest's task id at discovery, and whether another test of the file has the same full name |
 
 ### Selecting tests for a run
 
 `RunTests(IEnumerable<TestCase>)` groups the selected tests by file. The runner
 builds, per file, `^(?:<name 1>|<name 2>|…)$` from the escaped full names (Vitest
-matches `testNamePattern` against `"<describe> <title>"` joined by spaces). The
-pattern may select a few extra tests (identical names, or names that join to the same
-string); their results are ignored because results are mapped back by FQN, and only
-requested FQNs are recorded.
+matches `testNamePattern` against `"<describe> <title>"` joined by spaces). Names
+that are unique in the file select exactly one test, and keep working when other code
+in the file changes.
+
+When a selected test shares its full name with another test of the file (identical
+titles, or names that join to the same string), the name pattern would run all of
+them. For such a file the request also carries the Vitest task ids of the selected
+tests from discovery; Vitest 4.1+ runs only tests that match a name **and** an id. If
+the file changed since discovery and an id now points to a different test, that test
+does not match the name, so nothing extra runs and the selected test is reported as
+not found (rediscover). Vitest 4.0 has neither per-file filter; the runner then passes
+one name pattern for all files as Vitest's global `testNamePattern`, so on 4.0 tests
+with the same name still run together. In every case results are mapped back by FQN
+and only requested FQNs are recorded.
+
+Selecting `(Vitest errors)` runs all tests: unhandled errors belong to no file, and
+only a full run can show they are gone. Selecting a `(suite error)` or `(file error)`
+test runs its whole file.
 
 `RunTests(IEnumerable<string> sources)` (`dotnet test`, "run all") runs everything
 without a discovery pass and creates TestCases from the result messages. With a
@@ -127,28 +150,39 @@ without a discovery pass and creates TestCases from the result messages. With a
   `at <function> in <file>:line <n>`, the form Test Explorer turns into links.
 - A failing `beforeAll` / suite error: tests of that suite that did not run are
   reported as failed with the suite's error.
+- Errors of a suite or file that no test result carries (a failing `afterAll` after
+  passing tests, a `describe` callback that throws) become a failed synthetic test
+  `<file> > <describe path> > (suite error)` or `<file> > (file error)`. It is
+  recorded even in a run of selected tests that did not include it, so the failure
+  cannot hide behind passing tests.
 - A file that cannot be loaded (syntax error, import error) becomes a synthetic test
   `<file> > (file failed to load)` in discovery and in runs, so it is visible and
   fails `dotnet test`.
-- Vitest's unhandled errors become a failed synthetic test `(unhandled errors)`.
+- Vitest's unhandled errors become a failed synthetic test `(Vitest errors)`.
 
 ### Never hang
 
-- Cancellation (`Cancel()`): the Node process tree is killed.
+- Cancellation (`Cancel()`): the Node process tree is killed. Cancellation and all
+  deadlines below are checked on every loop pass, also while the process keeps
+  writing ordinary output.
 - After the runner's `end` message the process gets 10 s to exit, then it is killed.
 - Inactivity timeout: if no protocol message arrives for `VitestTimeout` seconds
   (default 300), the run is stopped. This catches a test stuck in a synchronous loop,
   which Vitest's own `testTimeout` cannot interrupt. `0` disables it.
 - Every requested test that has no result when the process is gone is reported:
   - **Failed** with "Vitest did not report a result (process exited / timed out)"
-    when the run broke off, so CI cannot pass silently;
+    when the run broke off or the runner reported a fatal error (also one that
+    follows the `end` message, as when a global setup fails), so CI cannot pass
+    silently;
   - **NotFound** when the run completed normally but the test does not exist any
     more (renamed or deleted since discovery).
 
 ## Supported versions
 
-- Vitest 4.0 or later (developed against 4.1). Older versions fail with a clear
-  message naming the installed version.
+- Vitest 4.0 or later (developed against 4.1, checked with 4.0.0). Older versions
+  fail with a clear message naming the installed version. On 4.0, selecting one of
+  several tests with the same name runs all of them (only the selected result is
+  reported).
 - Node.js 20 or later (whatever the installed Vitest requires).
 - Test project: any .NET 8+ target framework with `Microsoft.NET.Test.Sdk`
   (VSTest). Visual Studio 18 (2022 should work too).
@@ -156,6 +190,9 @@ without a discovery pass and creates TestCases from the result messages. With a
 ## Later
 
 - Debugging (attach Visual Studio's JavaScript debugger to Node).
+- A test stuck in a synchronous loop blocks Vitest's worker before it reports
+  anything, so the tests of that file that finished before it are reported as failed
+  ("no result") when the timeout stops the run. Only Vitest itself could change that.
 - Vitest projects/workspaces (`test.projects`): the FQN would gain a project prefix.
 - Browser mode, typecheck mode.
 - Jest/Jasmine.
