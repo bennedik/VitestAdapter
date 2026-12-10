@@ -28,3 +28,5 @@ foreach ($name in $expected.Keys) {
 }
 if ($failures) { throw "Unexpected results: $($failures -join '; ')" }
 Write-Host "Sample run OK: $($expected.total) results with the expected outcomes."
+# $LASTEXITCODE is still dotnet test's 1, and CI fails a PowerShell step on it.
+exit 0
