@@ -14,6 +14,9 @@
     <PackageTags>vitest;vstest;test-adapter;test-explorer;javascript;typescript</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/bennedik/VitestAdapter</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/bennedik/VitestAdapter.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
     <DevelopmentDependency>true</DevelopmentDependency>
     <!-- The adapter is not a compile reference: it lives in build/ and is copied to the output. -->
     <IncludeBuildOutput>false</IncludeBuildOutput>

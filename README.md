@@ -19,7 +19,7 @@ Visual Studio has built-in Vitest support for `.esproj` projects, but on a real 
 This adapter runs all selected tests in **one** Vitest run through Vitest's own Node API
 and streams each result to Test Explorer as it finishes. On that project, `dotnet test`
 runs all 5,880 tests in about 25 s, against 22 s for `npx vitest run`. See
-[docs/DESIGN.md](docs/DESIGN.md) for how it works.
+[docs/DESIGN.md](https://github.com/bennedik/VitestAdapter/blob/main/docs/DESIGN.md) for how it works.
 
 ## Requirements
 
@@ -137,4 +137,4 @@ failing `beforeAll`, a test file that fails to load, a timeout, a large last fil
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](https://github.com/bennedik/VitestAdapter/blob/main/LICENSE)
