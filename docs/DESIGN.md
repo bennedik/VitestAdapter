@@ -42,7 +42,7 @@ The user creates a tiny .NET test project, references the NuGet package and
 `Microsoft.NET.Test.Sdk`, and sets one property:
 
 ```xml
-<VitestRoot>..\CanvasChessboard</VitestRoot>
+<VitestRoot>..\MyApp</VitestRoot>
 ```
 
 The package's MSBuild targets write `<TargetName>.vitest.json` next to the built
